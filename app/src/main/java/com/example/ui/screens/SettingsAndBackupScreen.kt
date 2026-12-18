@@ -48,6 +48,7 @@ fun ShopSettingsScreen(
     onSaveShopQrUri: (String) -> Unit,
     onSetDeviceCode: (DeviceCode) -> Unit
 ) {
+    val context = LocalContext.current
     var shopNameEn by remember(settings.shopNameEn) { mutableStateOf(settings.shopNameEn) }
     var shopNameKn by remember(settings.shopNameKn) { mutableStateOf(settings.shopNameKn) }
     var address by remember(settings.address) { mutableStateOf(settings.address) }
@@ -61,11 +62,22 @@ fun ShopSettingsScreen(
     var ownerUpiName by remember(settings.ownerUpiName) { mutableStateOf(settings.ownerUpiName) }
     var shopQrLabel by remember(settings.shopQrLabel) { mutableStateOf(settings.shopQrLabel) }
     var newPin by remember { mutableStateOf("") }
+    var extractedNotice by remember { mutableStateOf<String?>(null) }
 
     val qrPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
-        if (uri != null) onSaveShopQrUri(uri.toString())
+        if (uri != null) {
+            onSaveShopQrUri(uri.toString())
+            val parsed = UpiQrGenerator.decodeUpiFromImageUri(context, uri)
+            if (parsed != null) {
+                ownerUpiId = parsed.upiId
+                if (parsed.payeeName.isNotBlank()) ownerUpiName = parsed.payeeName
+                extractedNotice = "Extracted UPI ID: ${parsed.upiId} — tap Save Settings below so all 3 phones use Fixed-Amount QR!"
+            } else {
+                extractedNotice = "QR image saved. Enter your UPI ID below for Fixed-Amount dynamic QR."
+            }
+        }
     }
 
     val previewQr = remember(ownerUpiId, ownerUpiName) {
@@ -216,6 +228,15 @@ fun ShopSettingsScreen(
                                 Spacer(Modifier.width(6.dp))
                                 Text(if (shopQrUri.isBlank()) "Upload Shop QR Image" else "Change Shop QR")
                             }
+                        }
+
+                        if (!extractedNotice.isNullOrBlank()) {
+                            Text(
+                                extractedNotice!!,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = EmeraldPaid,
+                                fontWeight = FontWeight.Medium
+                            )
                         }
 
                         HorizontalDivider()

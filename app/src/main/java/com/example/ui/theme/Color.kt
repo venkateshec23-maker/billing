@@ -2,42 +2,43 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Shree Sai Steels and Gifts — Heritage Retail POS Palette
-val ShopMaroon = Color(0xFF6E1118)
-val ShopMaroonDark = Color(0xFF4D0A10)
-val ShopMaroonContainer = Color(0xFFFCE8E9)
-val OnShopMaroonContainer = Color(0xFF410409)
+// Shree Sai Steels and Gifts — Bright Saffron Orange & Warm Gold Daylight Palette
+val SaffronPrimary = Color(0xFFEA580C)
+val SaffronBright = Color(0xFFFF7A00)
+val SaffronDeep = Color(0xFFC2410C)
+val SaffronContainer = Color(0xFFFFEDD5)
+val OnSaffronContainer = Color(0xFF5A2100)
 
-val TempleGold = Color(0xFFC88A1E)
-val TempleGoldBright = Color(0xFFE3A83B)
-val SoftGoldContainer = Color(0xFFF9E8C4)
-val OnSoftGoldContainer = Color(0xFF3E2700)
+val WarmGold = Color(0xFFF59E0B)
+val WarmGoldBright = Color(0xFFFFCA28)
+val SoftGoldContainer = Color(0xFFFEF3C7)
+val OnSoftGoldContainer = Color(0xFF451A03)
 
-val PorcelainBackground = Color(0xFFFDF9F3)
+val IvoryBackground = Color(0xFFFFFDF7)
 val CardWhite = Color(0xFFFFFFFF)
-val WarmSurfaceVariant = Color(0xFFF3EBE0)
-val WarmOutline = Color(0xFFD9CBB9)
-val WarmOutlineVariant = Color(0xFFEADFD2)
+val WarmSurfaceVariant = Color(0xFFFFF5E6)
+val WarmOutline = Color(0xFFEBD2B0)
+val WarmOutlineVariant = Color(0xFFF5E5CE)
 
-val InkCharcoal = Color(0xFF211A18)
-val MutedBronze = Color(0xFF6B5B53)
+val EspressoInk = Color(0xFF1F160E)
+val MutedBronze = Color(0xFF6E5744)
 
-// Dark Theme Tokens
-val DarkMaroonPrimary = Color(0xFFFFB3B4)
-val DarkOnMaroon = Color(0xFF5F0E15)
-val DarkMaroonContainer = Color(0xFF7D1D24)
-val DarkGoldSecondary = Color(0xFFF4BF5C)
-val DarkBackground = Color(0xFF1A1211)
-val DarkSurface = Color(0xFF241A18)
-val DarkSurfaceVariant = Color(0xFF362825)
-val DarkOnSurface = Color(0xFFF5EAE3)
+// Backward-compatible semantic aliases mapped to the Bright Saffron & Gold palette
+val ShopMaroon = SaffronPrimary
+val ShopMaroonDark = SaffronDeep
+val ShopMaroonContainer = SaffronContainer
+val OnShopMaroonContainer = OnSaffronContainer
+val TempleGold = WarmGold
+val TempleGoldBright = WarmGoldBright
+val PorcelainBackground = IvoryBackground
+val InkCharcoal = EspressoInk
 
 // Semantic Retail Status Colors
-val EmeraldPaid = Color(0xFF1E7E45)
-val EmeraldPaidContainer = Color(0xFFE0F5E8)
-val CobaltUpi = Color(0xFF0E6BA8)
-val CobaltUpiContainer = Color(0xFFE1F1FB)
-val AmberPartial = Color(0xFFB86B00)
-val AmberPartialContainer = Color(0xFFFFF1D6)
-val CrimsonUdari = Color(0xFFB3261E)
-val CrimsonUdariContainer = Color(0xFFFDECEA)
+val EmeraldPaid = Color(0xFF15803D)
+val EmeraldPaidContainer = Color(0xFFDCFCE7)
+val CobaltUpi = Color(0xFF0284C7)
+val CobaltUpiContainer = Color(0xFFE0F2FE)
+val AmberPartial = Color(0xFFD97706)
+val AmberPartialContainer = Color(0xFFFEF3C7)
+val CrimsonUdari = Color(0xFFDC2626)
+val CrimsonUdariContainer = Color(0xFFFEE2E2)

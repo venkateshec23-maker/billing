@@ -39,6 +39,40 @@ object BillingCalculator {
         return roundToDecimals(raw, precision)
     }
 
+    fun combineKgGrams(kg: Double, grams: Double, precision: Int = 3): Double {
+        val total = kg.coerceAtLeast(0.0) + (grams.coerceAtLeast(0.0) / 1000.0)
+        return roundToDecimals(total, precision)
+    }
+
+    fun netWeightAfterTare(grossKg: Double, tareKg: Double, precision: Int = 3): Double {
+        val net = (grossKg.coerceAtLeast(0.0) - tareKg.coerceAtLeast(0.0)).coerceAtLeast(0.0)
+        return roundToDecimals(net, precision)
+    }
+
+    fun sumWeightsKg(entriesKg: List<Double>, precision: Int = 3): Double {
+        return roundToDecimals(entriesKg.sumOf { it.coerceAtLeast(0.0) }, precision)
+    }
+
+    fun formatWeightBreakdown(
+        entriesKg: List<Double>,
+        tareKg: Double,
+        precision: Int = 3
+    ): String {
+        val validEntries = entriesKg.filter { it > 0.0001 }
+        val p = precision.coerceIn(1, 3)
+        if (validEntries.isEmpty() && tareKg <= 0.0001) return ""
+        val parts = mutableListOf<String>()
+        if (validEntries.size > 1) {
+            parts.add(validEntries.joinToString(" + ") { String.format(Locale.US, "%.${p}f", it) } + " kg")
+        } else if (validEntries.size == 1 && tareKg > 0.0001) {
+            parts.add("Gross ${String.format(Locale.US, "%.${p}f", validEntries.first())} kg")
+        }
+        if (tareKg > 0.0001) {
+            parts.add("Tare ${String.format(Locale.US, "%.${p}f", tareKg)} kg")
+        }
+        return parts.joinToString(" • ")
+    }
+
     fun roundToDecimals(value: Double, decimals: Int): Double {
         val clamped = decimals.coerceIn(0, 4)
         val factor = 10.0.pow(clamped)
@@ -123,6 +157,14 @@ object BillingCalculator {
             sgstTotal += sgst
             igstTotal += igst
 
+            val matchedVariant = item.product.findVariant(item.variantId)
+            val costSnapshot = if (matchedVariant != null && matchedVariant.purchaseCost > 0.0) {
+                matchedVariant.purchaseCost
+            } else {
+                item.product.purchaseCost
+            }
+            val breakdown = formatWeightBreakdown(item.weightEntriesKg, item.tareWeightKg)
+
             InvoiceLineItem(
                 productId = item.product.id,
                 productName = item.product.name,
@@ -139,7 +181,11 @@ object BillingCalculator {
                 sgstAmount = sgst,
                 igstAmount = igst,
                 lineTotal = lineTotal,
-                purchaseCostSnapshot = item.product.purchaseCost
+                purchaseCostSnapshot = costSnapshot,
+                variantId = item.variantId,
+                variantName = item.variantName,
+                weightBreakdown = breakdown,
+                tareWeightKg = item.tareWeightKg.coerceAtLeast(0.0)
             )
         }
 

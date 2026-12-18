@@ -48,6 +48,7 @@ fun CustomersAndUdariScreen(
     udariLedger: List<UdariEntry>,
     settings: ShopSettings,
     shopQrUri: String,
+    resolvedUpiInfo: Pair<String, String> = settings.ownerUpiId to settings.ownerUpiName,
     onSaveCustomer: (Customer, Boolean) -> Unit,
     onRecordRepayment: (Customer, Invoice?, Double, String, Boolean, String) -> Unit
 ) {
@@ -276,6 +277,7 @@ fun CustomersAndUdariScreen(
             entries = custEntries,
             settings = settings,
             shopQrUri = shopQrUri,
+            resolvedUpiInfo = resolvedUpiInfo,
             onEditCustomer = {
                 isNewCustomer = false
                 editingCustomer = freshCust
@@ -373,6 +375,7 @@ private fun CustomerUdariDetailDialog(
     entries: List<UdariEntry>,
     settings: ShopSettings,
     shopQrUri: String,
+    resolvedUpiInfo: Pair<String, String> = settings.ownerUpiId to settings.ownerUpiName,
     onEditCustomer: () -> Unit,
     onRecordRepayment: (Invoice?, Double, String, Boolean, String) -> Unit,
     onDismiss: () -> Unit
@@ -586,6 +589,7 @@ private fun CustomerUdariDetailDialog(
             invoice = targetInvoiceForRepay,
             settings = settings,
             shopQrUri = shopQrUri,
+            resolvedUpiInfo = resolvedUpiInfo,
             onConfirm = { amount, method, upiConfirmed, note ->
                 onRecordRepayment(targetInvoiceForRepay, amount, method, upiConfirmed, note)
                 showRepaymentDialog = false
@@ -601,6 +605,7 @@ fun RepaymentDialog(
     invoice: Invoice?,
     settings: ShopSettings,
     shopQrUri: String,
+    resolvedUpiInfo: Pair<String, String> = settings.ownerUpiId to settings.ownerUpiName,
     onConfirm: (Double, String, Boolean, String) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -609,12 +614,14 @@ fun RepaymentDialog(
     var method by remember { mutableStateOf("CASH") }
     var upiConfirmed by remember { mutableStateOf(false) }
     var note by remember { mutableStateOf("") }
-    var qrMode by remember { mutableStateOf(if (shopQrUri.isNotBlank()) 0 else 1) }
+    var qrMode by remember { mutableStateOf(1) } // Default Fixed-Amount UPI QR
 
     val amount = amountText.toDoubleOrNull() ?: 0.0
-    val dynamicQr = remember(settings.ownerUpiId, settings.ownerUpiName, amount) {
-        val uri = UpiQrGenerator.buildUpiUri(settings.ownerUpiId, settings.ownerUpiName, amount, "Udari Repayment")
-        UpiQrGenerator.generateQrBitmap(uri, 360)
+    val activeUpiId = resolvedUpiInfo.first
+    val activeUpiName = resolvedUpiInfo.second.ifBlank { settings.shopNameEn }
+    val dynamicQr = remember(activeUpiId, activeUpiName, amount) {
+        val uri = UpiQrGenerator.buildUpiUri(activeUpiId, activeUpiName, amount, "Udari Repayment")
+        UpiQrGenerator.generateQrBitmap(uri, 380)
     }
 
     AlertDialog(
@@ -652,21 +659,40 @@ fun RepaymentDialog(
 
                 if (method == "UPI") {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        FilterChip(selected = qrMode == 0, onClick = { qrMode = 0 }, label = { Text("Shop QR") })
-                        FilterChip(selected = qrMode == 1, onClick = { qrMode = 1 }, label = { Text("Owner UPI QR") })
+                        FilterChip(selected = qrMode == 1, onClick = { qrMode = 1 }, label = { Text("Fixed-Amount QR") })
+                        FilterChip(selected = qrMode == 0, onClick = { qrMode = 0 }, label = { Text("Standee Photo") })
                     }
-                    if (qrMode == 0 && shopQrUri.isNotBlank()) {
+                    if (qrMode == 1 && dynamicQr != null) {
+                        Surface(
+                            color = androidx.compose.ui.graphics.Color.White,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.align(Alignment.CenterHorizontally)
+                        ) {
+                            Image(
+                                bitmap = dynamicQr.asImageBitmap(),
+                                contentDescription = "Fixed-Amount UPI QR",
+                                modifier = Modifier.padding(8.dp).size(150.dp)
+                            )
+                        }
+                        Text(
+                            "Locked Amount: ${BillingCalculator.formatInr(amount)} ($activeUpiId)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = EmeraldPaid,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.align(Alignment.CenterHorizontally)
+                        )
+                    } else if (qrMode == 0 && shopQrUri.isNotBlank()) {
                         AsyncImage(
                             model = Uri.parse(shopQrUri),
                             contentDescription = "Shop QR",
                             modifier = Modifier.size(140.dp).align(Alignment.CenterHorizontally).clip(RoundedCornerShape(8.dp)),
                             contentScale = ContentScale.Fit
                         )
-                    } else if (qrMode == 1 && dynamicQr != null) {
-                        Image(
-                            bitmap = dynamicQr.asImageBitmap(),
-                            contentDescription = "Dynamic UPI QR",
-                            modifier = Modifier.size(140.dp).align(Alignment.CenterHorizontally)
+                    } else {
+                        Text(
+                            "Set Owner UPI ID or scan standee QR in Checkout/Settings for fixed-amount QR.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {

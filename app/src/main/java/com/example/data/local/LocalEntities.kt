@@ -80,7 +80,8 @@ data class LocalProductEntity(
     val soldStock: Double,
     val lowStockThreshold: Double,
     val active: Boolean,
-    val updatedAtMillis: Long
+    val updatedAtMillis: Long,
+    val variantsJson: String = "[]"
 )
 
 @Entity(tableName = "customers")
@@ -341,6 +342,7 @@ fun LocalProductEntity.toDomain() = Product(
     soldStock = soldStock,
     lowStockThreshold = lowStockThreshold,
     active = active,
+    varieties = runCatching { roomJson.decodeFromString<List<ProductVariant>>(variantsJson) }.getOrDefault(emptyList()),
     updatedAt = Timestamp(updatedAtMillis / 1000, 0)
 )
 
@@ -370,7 +372,8 @@ fun Product.toEntity() = LocalProductEntity(
     soldStock = soldStock,
     lowStockThreshold = lowStockThreshold,
     active = active,
-    updatedAtMillis = updatedAt?.toDate()?.time ?: System.currentTimeMillis()
+    updatedAtMillis = updatedAt?.toDate()?.time ?: System.currentTimeMillis(),
+    variantsJson = roomJson.encodeToString(varieties)
 )
 
 fun LocalCustomerEntity.toDomain() = Customer(

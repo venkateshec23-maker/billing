@@ -182,6 +182,8 @@ private fun MainPosScaffold(
     val isSyncing by vm.isSyncing.collectAsStateWithLifecycle()
     val lastBackupMillis by vm.lastBackupMillis.collectAsStateWithLifecycle()
     val shopQrUri by vm.shopQrUri.collectAsStateWithLifecycle()
+    val resolvedUpiInfo by vm.resolvedUpiInfo.collectAsStateWithLifecycle()
+    val frequentProducts by vm.frequentProducts.collectAsStateWithLifecycle()
     val cart by vm.cart.collectAsStateWithLifecycle()
     val cartCalculation by vm.cartCalculation.collectAsStateWithLifecycle()
     val lastFinalizedInvoice by vm.lastFinalizedInvoice.collectAsStateWithLifecycle()
@@ -253,12 +255,16 @@ private fun MainPosScaffold(
                     categories = categories,
                     subcategories = subcategories,
                     products = products,
+                    frequentProducts = frequentProducts,
                     customers = customers,
                     settings = settings,
                     shopQrUri = shopQrUri,
+                    resolvedUpiInfo = resolvedUpiInfo,
                     cart = cart,
                     calculation = cartCalculation,
-                    onAddOrUpdateItem = { p, q, d -> vm.addOrUpdateCartItem(p, q, d) },
+                    onAddOrUpdateItem = { p, q, d, vId, vName, weights, tare ->
+                        vm.addOrUpdateCartItem(p, q, d, vId, vName, weights, tare)
+                    },
                     onRemoveItem = { vm.removeCartItem(it) },
                     onSelectCustomer = { vm.selectCustomerForBill(it) },
                     onSetTier = { vm.setPriceTier(it) },
@@ -267,6 +273,16 @@ private fun MainPosScaffold(
                     onSetBillDiscount = { vm.setBillDiscount(it) },
                     onSetPaymentInputs = { m, c, u, ok -> vm.setPaymentInputs(m, c, u, ok) },
                     onSaveCustomerQuick = { vm.saveCustomer(it, true) },
+                    onSaveInlineRate = { prod, vId, newRate, onSaved ->
+                        vm.saveInlineRateUpdate(prod, vId, newRate, onSaved = onSaved)
+                    },
+                    onQuickAddVariety = { prod, vName, rRate, wRate, bCode, onSaved ->
+                        vm.quickAddVarietyToProduct(prod, vName, rRate, wRate, bCode, onSaved)
+                    },
+                    onQuickAddNewProduct = { prod, onSaved ->
+                        vm.saveProduct(prod, isNew = true, onSaved = onSaved)
+                    },
+                    onExtractAndSaveUpi = { upiId, payee -> vm.saveExtractedUpiInfo(upiId, payee) },
                     onFinalize = { asDraft -> vm.finalizeOrSaveDraft(asDraft) },
                     onClearCart = { vm.resetCart() }
                 )
@@ -295,6 +311,7 @@ private fun MainPosScaffold(
                     udariLedger = udariLedger,
                     settings = settings,
                     shopQrUri = shopQrUri,
+                    resolvedUpiInfo = resolvedUpiInfo,
                     onSaveCustomer = { c, isNew -> vm.saveCustomer(c, isNew) },
                     onRecordRepayment = { cust, inv, amt, method, upiOk, note ->
                         vm.recordUdariRepayment(cust, inv, amt, method, upiOk, note)
@@ -309,6 +326,7 @@ private fun MainPosScaffold(
                     workspace = workspace,
                     settings = settings,
                     shopQrUri = shopQrUri,
+                    resolvedUpiInfo = resolvedUpiInfo,
                     products = products,
                     customers = customers,
                     invoices = invoices,

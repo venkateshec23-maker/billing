@@ -79,6 +79,9 @@ class ShopViewModel(
     val shopQrUri: StateFlow<String> = repository.shopQrUriFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), "")
 
+    val scannedUpiInfo: StateFlow<Pair<String, String>> = repository.scannedUpiInfoFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), "" to "")
+
     val productImages: StateFlow<Map<String, String>> = repository.productImagesFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyMap())
 
@@ -86,6 +89,13 @@ class ShopViewModel(
     val settings: StateFlow<ShopSettings> = activeShopId.flatMapLatest { shopId ->
         if (shopId.isBlank()) flowOf(ShopSettings()) else repository.observeSettings(shopId)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), ShopSettings())
+
+    val resolvedUpiInfo: StateFlow<Pair<String, String>> = combine(settings, scannedUpiInfo) { s, localUpi ->
+        val upiId = s.ownerUpiId.ifBlank { localUpi.first }
+        val upiName = if (s.ownerUpiId.isNotBlank()) s.ownerUpiName.ifBlank { s.shopNameEn }
+        else localUpi.second.ifBlank { s.ownerUpiName.ifBlank { s.shopNameEn } }
+        upiId to upiName
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), "" to "Shree Sai Steels and Gifts")
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val categories: StateFlow<List<Category>> = activeShopId.flatMapLatest { shopId ->
@@ -171,6 +181,22 @@ class ShopViewModel(
             billsCountToday = activeTodayInvoices.size
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), DashboardMetrics())
+
+    val frequentProducts: StateFlow<List<Product>> = combine(products, invoices) { prodList, invList ->
+        val activeProds = prodList.filter { it.active }
+        val freqMap = mutableMapOf<String, Int>()
+        invList.asSequence()
+            .filter { !it.draft && it.paymentStatus != PaymentStatus.CANCELLED.name }
+            .take(150)
+            .forEach { inv ->
+                inv.items.forEach { line ->
+                    freqMap[line.productId] = (freqMap[line.productId] ?: 0) + 1
+                }
+            }
+        activeProds
+            .sortedWith(compareByDescending<Product> { freqMap[it.id] ?: 0 }.thenBy { it.name })
+            .take(8)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     val cartCalculation: StateFlow<BillCalculationSummary> = combine(_cart, settings) { c, s ->
         val rounding = safeEnum(s.roundingMode, RoundingMode.NEAREST_RUPEE)
@@ -303,30 +329,54 @@ class ShopViewModel(
 
     // --- BILLING CART OPERATIONS ---
 
-    fun addOrUpdateCartItem(product: Product, quantity: Double, itemDiscount: Double = 0.0) {
+    fun addOrUpdateCartItem(
+        product: Product,
+        quantity: Double,
+        itemDiscount: Double = 0.0,
+        variantId: String = "",
+        variantName: String = "",
+        weightEntriesKg: List<Double> = emptyList(),
+        tareWeightKg: Double = 0.0
+    ) {
         if (quantity <= 0.0) return
         _cart.update { cur ->
-            val rate = product.rateForTier(cur.activeTier)
-            val existingIdx = cur.items.indexOfFirst { it.product.id == product.id }
+            val cleanVariantId = variantId.trim()
+            val matchedVar = product.findVariant(cleanVariantId)
+            val resolvedVariantName = variantName.ifBlank { matchedVar?.name.orEmpty() }
+            val rate = product.rateForTier(cur.activeTier, cleanVariantId)
+            val targetKey = "${product.id}::$cleanVariantId"
+            val existingIdx = cur.items.indexOfFirst { it.lineKey == targetKey }
             val updated = cur.items.toMutableList()
+            val newItem = CartItem(
+                product = product,
+                quantity = quantity,
+                unitRate = rate,
+                itemDiscount = itemDiscount,
+                variantId = cleanVariantId,
+                variantName = resolvedVariantName,
+                weightEntriesKg = weightEntriesKg,
+                tareWeightKg = tareWeightKg.coerceAtLeast(0.0)
+            )
             if (existingIdx >= 0) {
-                updated[existingIdx] = CartItem(product, quantity, rate, itemDiscount)
+                updated[existingIdx] = newItem
             } else {
-                updated.add(CartItem(product, quantity, rate, itemDiscount))
+                updated.add(newItem)
             }
             cur.copy(items = updated)
         }
     }
 
-    fun removeCartItem(productId: String) {
-        _cart.update { cur -> cur.copy(items = cur.items.filterNot { it.product.id == productId }) }
+    fun removeCartItem(lineKey: String) {
+        _cart.update { cur ->
+            cur.copy(items = cur.items.filterNot { it.lineKey == lineKey || it.product.id == lineKey })
+        }
     }
 
     fun selectCustomerForBill(customer: Customer?) {
         _cart.update { cur ->
             val newTier = if (customer != null) safeEnum(customer.priceTier, PriceTier.RETAIL) else cur.activeTier
             val repriced = cur.items.map { item ->
-                item.copy(unitRate = item.product.rateForTier(newTier))
+                item.copy(unitRate = item.product.rateForTier(newTier, item.variantId))
             }
             cur.copy(
                 selectedCustomer = customer,
@@ -340,7 +390,9 @@ class ShopViewModel(
 
     fun setPriceTier(tier: PriceTier) {
         _cart.update { cur ->
-            val repriced = cur.items.map { it.copy(unitRate = it.product.rateForTier(tier)) }
+            val repriced = cur.items.map { item ->
+                item.copy(unitRate = item.product.rateForTier(tier, item.variantId))
+            }
             cur.copy(activeTier = tier, items = repriced)
         }
     }
@@ -386,7 +438,16 @@ class ShopViewModel(
                 hsnCode = line.hsnCode,
                 gstRate = line.gstRate
             )
-            CartItem(prod, line.quantity, line.rate, line.itemDiscount)
+            CartItem(
+                product = prod,
+                quantity = line.quantity,
+                unitRate = line.rate,
+                itemDiscount = line.itemDiscount,
+                variantId = line.variantId,
+                variantName = line.variantName,
+                weightEntriesKg = if (line.quantity > 0.0 && prod.isWeightUnit()) listOf(line.quantity + line.tareWeightKg) else emptyList(),
+                tareWeightKg = line.tareWeightKg
+            )
         }
         val matchedCust = customers.value.firstOrNull { it.id == draft.customerId }
         _cart.value = BillingCartState(
@@ -556,21 +617,101 @@ class ShopViewModel(
         }
     }
 
-    fun saveProduct(product: Product, isNew: Boolean, localImageUri: String? = null) {
-        if (!isOwner) {
-            _statusBanner.value = "Only Owner can create or edit products and rates"
-            return
-        }
+    fun saveProduct(product: Product, isNew: Boolean, localImageUri: String? = null, onSaved: ((Product) -> Unit)? = null) {
         val shopId = activeShopId.value
+        if (shopId.isBlank()) return
         viewModelScope.launch {
             repository.saveProduct(shopId, product, isNew, currentUserId)
                 .onSuccess { saved ->
                     if (!localImageUri.isNullOrBlank()) {
                         repository.setProductImageUri(saved.id, localImageUri)
                     }
+                    // Keep matching cart lines in sync with updated product & fixed rate
+                    _cart.update { cur ->
+                        val updatedLines = cur.items.map { line ->
+                            if (line.product.id == saved.id) {
+                                val updatedVariant = saved.findVariant(line.variantId)
+                                line.copy(
+                                    product = saved,
+                                    unitRate = saved.rateForTier(cur.activeTier, line.variantId),
+                                    variantName = updatedVariant?.name ?: line.variantName
+                                )
+                            } else line
+                        }
+                        cur.copy(items = updatedLines)
+                    }
                     _statusBanner.value = "Saved ${saved.name}"
+                    onSaved?.invoke(saved)
                 }
                 .onFailure { _statusBanner.value = it.localizedMessage ?: "Failed to save product" }
+        }
+    }
+
+    fun saveInlineRateUpdate(
+        product: Product,
+        variantId: String?,
+        newRetailRate: Double,
+        newWholesaleRate: Double? = null,
+        newRegularRate: Double? = null,
+        newSpecialRate: Double? = null,
+        onSaved: ((Product) -> Unit)? = null
+    ) {
+        if (newRetailRate <= 0.0) {
+            _statusBanner.value = "Enter a valid rate above ₹0"
+            return
+        }
+        val cleanVarId = variantId?.trim().orEmpty()
+        val updatedProduct = if (cleanVarId.isNotBlank()) {
+            val updatedVarieties = product.varieties.map { v ->
+                if (v.id == cleanVarId) {
+                    v.copy(
+                        retailRate = newRetailRate,
+                        wholesaleRate = newWholesaleRate ?: v.wholesaleRate,
+                        regularRate = newRegularRate ?: v.regularRate,
+                        specialRate = newSpecialRate ?: v.specialRate
+                    )
+                } else v
+            }
+            product.copy(varieties = updatedVarieties)
+        } else {
+            product.copy(
+                retailRate = newRetailRate,
+                wholesaleRate = newWholesaleRate ?: product.wholesaleRate,
+                regularRate = newRegularRate ?: product.regularRate,
+                specialRate = newSpecialRate ?: product.specialRate
+            )
+        }
+        saveProduct(updatedProduct, isNew = false, onSaved = onSaved)
+    }
+
+    fun quickAddVarietyToProduct(
+        product: Product,
+        varietyName: String,
+        retailRate: Double,
+        wholesaleRate: Double = 0.0,
+        barcode: String = "",
+        onSaved: ((Product, ProductVariant) -> Unit)? = null
+    ) {
+        val cleanName = varietyName.trim()
+        if (cleanName.isBlank() || retailRate <= 0.0) {
+            _statusBanner.value = "Enter variety name and rate"
+            return
+        }
+        val newVar = ProductVariant(
+            id = "var_${UUID.randomUUID().toString().replace("-", "").take(8)}",
+            name = cleanName.take(80),
+            retailRate = retailRate,
+            wholesaleRate = wholesaleRate,
+            barcode = barcode.trim().take(64),
+            active = true
+        )
+        val updated = product.copy(
+            varieties = product.varieties + newVar,
+            retailRate = if (product.retailRate > 0.0) product.retailRate else retailRate
+        )
+        saveProduct(updated, isNew = false) { saved ->
+            val created = saved.varieties.lastOrNull { it.name == cleanName } ?: newVar
+            onSaved?.invoke(saved, created)
         }
     }
 
@@ -652,6 +793,25 @@ class ShopViewModel(
         viewModelScope.launch {
             repository.setShopQrImageUri(uri)
             _statusBanner.value = "Shop payment QR updated"
+        }
+    }
+
+    fun saveExtractedUpiInfo(upiId: String, payeeName: String) {
+        val cleanId = upiId.trim()
+        if (cleanId.isBlank() || !cleanId.contains("@")) return
+        viewModelScope.launch {
+            repository.setScannedUpiInfo(cleanId, payeeName)
+            if (isOwner) {
+                val cur = settings.value
+                if (cur.shopId.isNotBlank()) {
+                    val updated = cur.copy(
+                        ownerUpiId = cleanId,
+                        ownerUpiName = payeeName.ifBlank { cur.ownerUpiName }
+                    )
+                    repository.saveSettings(updated)
+                }
+            }
+            _statusBanner.value = "UPI ID detected & saved: $cleanId (Fixed-amount QR ready)"
         }
     }
 

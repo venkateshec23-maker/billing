@@ -107,12 +107,19 @@ fun InvoiceDetailDialog(
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(item.productName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                    Text(item.displayName(), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                                     Text(
                                         "${BillingCalculator.formatQuantity(item.quantity, item.unit, settings.weightPrecision)} × ${BillingCalculator.formatInr(item.rate)}",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
+                                    if (item.weightBreakdown.isNotBlank()) {
+                                        Text(
+                                            item.weightBreakdown,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
                                 }
                                 Text(
                                     BillingCalculator.formatInr(item.lineTotal),

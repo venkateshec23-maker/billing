@@ -27,6 +27,8 @@ class LocalPreferences(private val context: Context) {
         val KEY_PRODUCT_IMAGES_JSON = stringPreferencesKey("product_images_json")
         val KEY_PIN_LOCK_ENABLED = booleanPreferencesKey("pin_lock_enabled")
         val KEY_INVOICE_COUNTER = longPreferencesKey("invoice_counter")
+        val KEY_SCANNED_UPI_ID = stringPreferencesKey("scanned_upi_id")
+        val KEY_SCANNED_UPI_NAME = stringPreferencesKey("scanned_upi_name")
     }
 
     val activeShopId: Flow<String> = context.dataStore.data.map { it[KEY_ACTIVE_SHOP_ID] ?: "" }
@@ -34,6 +36,9 @@ class LocalPreferences(private val context: Context) {
     val lastBackupMillis: Flow<Long> = context.dataStore.data.map { it[KEY_LAST_BACKUP_MILLIS] ?: 0L }
     val shopQrUri: Flow<String> = context.dataStore.data.map { it[KEY_SHOP_QR_URI] ?: "" }
     val pinLockEnabled: Flow<Boolean> = context.dataStore.data.map { it[KEY_PIN_LOCK_ENABLED] ?: false }
+    val scannedUpiInfo: Flow<Pair<String, String>> = context.dataStore.data.map {
+        (it[KEY_SCANNED_UPI_ID] ?: "") to (it[KEY_SCANNED_UPI_NAME] ?: "")
+    }
 
     val productImagesMap: Flow<Map<String, String>> = context.dataStore.data.map { prefs ->
         val raw = prefs[KEY_PRODUCT_IMAGES_JSON].orEmpty()
@@ -55,6 +60,13 @@ class LocalPreferences(private val context: Context) {
 
     suspend fun setShopQrUri(uri: String) {
         context.dataStore.edit { it[KEY_SHOP_QR_URI] = uri }
+    }
+
+    suspend fun setScannedUpiInfo(upiId: String, payeeName: String) {
+        context.dataStore.edit {
+            it[KEY_SCANNED_UPI_ID] = upiId.trim()
+            if (payeeName.isNotBlank()) it[KEY_SCANNED_UPI_NAME] = payeeName.trim()
+        }
     }
 
     suspend fun setPinLockEnabled(enabled: Boolean) {

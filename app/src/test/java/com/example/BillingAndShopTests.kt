@@ -263,7 +263,13 @@ class BillingAndShopTests {
             categories = listOf(BackupCategory("cat_0", "STEEL", 0)),
             subcategories = emptyList(),
             products = listOf(
-                BackupProduct("p1", "Steel Vessel", "", "cat_0", "STEEL", "", "", "kg", 250.0, 230.0, 240.0, 220.0)
+                BackupProduct(
+                    "p1", "Steel Vessel", "", "cat_0", "STEEL", "", "", "kg", 250.0, 230.0, 240.0, 220.0,
+                    varieties = listOf(
+                        ProductVariant(id = "v202", name = "202 Light", retailRate = 250.0, wholesaleRate = 230.0),
+                        ProductVariant(id = "v304", name = "304 Heavy", retailRate = 340.0, wholesaleRate = 310.0)
+                    )
+                )
             ),
             customers = listOf(BackupCustomer("c1", "Manjunath", "9876543210", "Sirsi")),
             invoices = emptyList(),
@@ -278,6 +284,9 @@ class BillingAndShopTests {
         assertEquals("29BHRPG6281N1ZF", decoded.settings.gstin)
         assertEquals(1, decoded.products.size)
         assertEquals(250.0, decoded.products.first().retailRate, 0.001)
+        assertEquals(2, decoded.products.first().varieties.size)
+        assertEquals("304 Heavy", decoded.products.first().varieties[1].name)
+        assertEquals(340.0, decoded.products.first().varieties[1].retailRate, 0.001)
     }
 
     @Test
@@ -334,5 +343,105 @@ class BillingAndShopTests {
         assertEquals(10.0, dao.getProductById("p1")!!.currentStock, 0.001)
         assertEquals(0.0, dao.getCustomerById("cust1")!!.outstandingUdari, 0.001)
         assertEquals(PaymentStatus.CANCELLED.name, dao.getInvoiceById("inv1")!!.paymentStatus)
+    }
+
+    @Test
+    fun `unlimited varieties rate tier lookup, barcode match, and room round-trip`() = runTest {
+        val v202 = ProductVariant(
+            id = "v202", name = "202 Grade", retailRate = 240.0, wholesaleRate = 220.0,
+            regularRate = 230.0, specialRate = 215.0, purchaseCost = 180.0, barcode = "SS202", active = true
+        )
+        val v304 = ProductVariant(
+            id = "v304", name = "304 Heavy", retailRate = 360.0, wholesaleRate = 335.0,
+            regularRate = 345.0, specialRate = 0.0, purchaseCost = 270.0, barcode = "SS304", active = true
+        )
+        val vOld = ProductVariant(id = "vold", name = "Old Discontinued", retailRate = 190.0, active = false)
+        val kadai = Product(
+            id = "prod_kadai", shopId = "shop_test", ownerUid = "u1", memberUids = listOf("u1"),
+            name = "Steel Kadai", categoryId = "c1", categoryName = "STEEL", unit = "kg",
+            retailRate = 240.0, varieties = listOf(v202, v304, vOld)
+        )
+
+        assertEquals(2, kadai.effectiveVarieties().size)
+        assertTrue(kadai.hasMultipleRates())
+        assertEquals(240.0, kadai.minActiveRate(PriceTier.RETAIL), 0.001)
+        assertEquals(360.0, kadai.maxActiveRate(PriceTier.RETAIL), 0.001)
+        assertEquals(335.0, kadai.rateForTier(PriceTier.WHOLESALE, "v304"), 0.001)
+        assertEquals(360.0, kadai.rateForTier(PriceTier.SPECIAL, "v304"), 0.001)
+        assertEquals("v304", kadai.findVariantByBarcode("ss304")?.id)
+
+        dao.upsertProduct(kadai.toEntity())
+        val restored = dao.getProductById("prod_kadai")!!.toDomain()
+        assertEquals(3, restored.varieties.size)
+        assertEquals("304 Heavy", restored.findVariant("v304")?.name)
+        assertEquals(360.0, restored.rateForTier(PriceTier.RETAIL, "v304"), 0.001)
+    }
+
+    @Test
+    fun `scale kg plus grams, multi-piece accumulation, tare subtraction, and nearest rupee rounding`() {
+        val piece1 = BillingCalculator.combineKgGrams(kg = 0.0, grams = 350.0, precision = 3)
+        val piece2 = BillingCalculator.combineKgGrams(kg = 1.0, grams = 150.0, precision = 3)
+        val gross = BillingCalculator.sumWeightsKg(listOf(piece1, piece2), precision = 3)
+        assertEquals(1.500, gross, 0.0001)
+
+        val tare = BillingCalculator.combineKgGrams(kg = 0.0, grams = 250.0, precision = 3)
+        val net = BillingCalculator.netWeightAfterTare(grossKg = gross, tareKg = tare, precision = 3)
+        assertEquals(1.250, net, 0.0001)
+
+        val breakdown = BillingCalculator.formatWeightBreakdown(listOf(piece1, piece2), tare, precision = 3)
+        assertTrue(breakdown.contains("0.350 + 1.150 kg"))
+        assertTrue(breakdown.contains("Tare 0.250 kg"))
+
+        // 0.398 kg @ 200 = 79.60 -> rounds to nearest rupee ₹80
+        val brass = Product(
+            id = "p_brass", name = "Brass Pooja Bell", unit = "kg", retailRate = 200.0,
+            varieties = listOf(ProductVariant(id = "v_std", name = "Standard", retailRate = 200.0, purchaseCost = 140.0))
+        )
+        val summary = BillingCalculator.calculateLineAndBill(
+            cartItems = listOf(
+                CartItem(
+                    product = brass,
+                    quantity = 0.398,
+                    unitRate = 200.0,
+                    variantId = "v_std",
+                    variantName = "Standard",
+                    weightEntriesKg = listOf(0.500),
+                    tareWeightKg = 0.102
+                )
+            ),
+            billDiscount = 0.0,
+            gstEnabled = false,
+            interstate = false,
+            taxInclusive = false,
+            roundingMode = RoundingMode.NEAREST_RUPEE
+        )
+        assertEquals(80.0, summary.grandTotal, 0.001)
+        assertEquals("Brass Pooja Bell — Standard", summary.lineItems.first().displayName())
+        assertEquals(140.0, summary.lineItems.first().purchaseCostSnapshot, 0.001)
+        assertEquals(0.102, summary.lineItems.first().tareWeightKg, 0.0001)
+    }
+
+    @Test
+    fun `upi standee extractor and fixed amount qr uri prefill`() {
+        val parsed = UpiQrGenerator.extractUpiFromUriText(
+            "upi://pay?pa=9980018763@ybl&pn=Shree%20Sai%20Steels&mc=5200&mode=02"
+        )
+        assertNotNull(parsed)
+        assertEquals("9980018763@ybl", parsed!!.upiId)
+        assertEquals("Shree Sai Steels", parsed.payeeName)
+
+        val bareVpa = UpiQrGenerator.extractUpiFromUriText("shreesai@okicici")
+        assertNotNull(bareVpa)
+        assertEquals("shreesai@okicici", bareVpa!!.upiId)
+
+        val fixedAmountQr = UpiQrGenerator.buildUpiUri(
+            upiId = parsed.upiId,
+            payeeName = parsed.payeeName,
+            amount = 80.0,
+            transactionNote = "Bill SSSG-D1-001"
+        )
+        assertTrue(fixedAmountQr.contains("am=80.00"))
+        assertTrue(fixedAmountQr.contains("cu=INR"))
+        assertTrue(fixedAmountQr.contains("pa=9980018763"))
     }
 }

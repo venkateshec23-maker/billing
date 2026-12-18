@@ -29,13 +29,13 @@ object InvoicePdfGenerator {
     private const val PAGE_HEIGHT = 842 // A4 height in PostScript points
     private const val MARGIN = 32f
 
-    private val maroonColor = Color.rgb(110, 17, 24)
-    private val goldColor = Color.rgb(200, 138, 30)
-    private val softCream = Color.rgb(253, 249, 243)
-    private val softGoldBg = Color.rgb(249, 232, 196)
-    private val darkInk = Color.rgb(33, 26, 24)
-    private val mutedInk = Color.rgb(107, 91, 83)
-    private val lineGray = Color.rgb(225, 214, 200)
+    private val maroonColor = Color.rgb(234, 88, 12) // Bright Saffron Orange
+    private val goldColor = Color.rgb(245, 158, 11)  // Warm Gold
+    private val softCream = Color.rgb(255, 253, 247) // Ivory Daylight Cream
+    private val softGoldBg = Color.rgb(254, 243, 199)
+    private val darkInk = Color.rgb(31, 22, 14)
+    private val mutedInk = Color.rgb(110, 87, 68)
+    private val lineGray = Color.rgb(235, 210, 176)
 
     fun generateInvoicePdf(
         context: Context,
@@ -85,18 +85,23 @@ object InvoicePdfGenerator {
             val textY = y + 12f
             canvas.drawText("${idx + 1}", MARGIN + 6f, textY, rowPaint)
 
+            val displayTitle = item.displayName()
             val itemTitle = if (settings.includeKannadaOnInvoice && item.kannadaName.isNotBlank()) {
-                "${item.productName} (${item.kannadaName})"
+                "$displayTitle (${item.kannadaName})"
             } else {
-                item.productName
+                displayTitle
             }
-            canvas.drawText(itemTitle.take(32), MARGIN + 26f, textY, rowPaint)
+            canvas.drawText(itemTitle.take(36), MARGIN + 26f, textY, rowPaint)
             val meta = buildString {
+                if (item.weightBreakdown.isNotBlank()) {
+                    append(item.weightBreakdown)
+                    if (item.categoryName.isNotBlank()) append(" • ")
+                }
                 append(item.categoryName)
                 if (item.hsnCode.isNotBlank()) append(" • HSN:${item.hsnCode}")
                 if (item.itemDiscount > 0.0) append(" • Disc:${BillingCalculator.formatInr(item.itemDiscount)}")
             }
-            canvas.drawText(meta.take(40), MARGIN + 26f, textY + 10f, subPaint)
+            canvas.drawText(meta.take(64), MARGIN + 26f, textY + 10f, subPaint)
 
             val qtyStr = BillingCalculator.formatQuantity(item.quantity, item.unit, settings.weightPrecision)
             canvas.drawText(qtyStr, MARGIN + 275f, textY, rightPaint)

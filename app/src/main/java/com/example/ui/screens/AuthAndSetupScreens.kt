@@ -37,9 +37,12 @@ import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import com.example.R
 import com.example.model.DeviceCode
-import com.example.ui.theme.ShopMaroon
-import com.example.ui.theme.ShopMaroonDark
+import com.example.ui.theme.IvoryBackground
+import com.example.ui.theme.SaffronBright
+import com.example.ui.theme.SaffronPrimary
+import com.example.ui.theme.SoftGoldContainer
 import com.example.ui.theme.TempleGold
+import com.example.ui.theme.WarmGoldBright
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -195,7 +198,7 @@ fun AuthScreen(onAuthSuccess: () -> Unit) {
             .fillMaxSize()
             .background(
                 Brush.verticalGradient(
-                    colors = listOf(ShopMaroon, ShopMaroonDark, MaterialTheme.colorScheme.background)
+                    colors = listOf(SaffronBright, SaffronPrimary, IvoryBackground)
                 )
             )
             .windowInsetsPadding(WindowInsets.safeDrawing)
@@ -214,7 +217,7 @@ fun AuthScreen(onAuthSuccess: () -> Unit) {
                 modifier = Modifier
                     .size(144.dp)
                     .clip(CircleShape)
-                    .border(3.dp, TempleGold, CircleShape),
+                    .border(3.dp, WarmGoldBright, CircleShape),
                 contentScale = ContentScale.Crop
             )
             Spacer(Modifier.height(20.dp))
@@ -228,14 +231,14 @@ fun AuthScreen(onAuthSuccess: () -> Unit) {
             Text(
                 text = "ಶ್ರೀ ಸಾಯಿ ಸ್ಟೀಲ್ಸ್ ಅಂಡ್ ಗಿಫ್ಟ್ಸ್",
                 style = MaterialTheme.typography.titleMedium,
-                color = TempleGold,
+                color = SoftGoldContainer,
                 textAlign = TextAlign.Center
             )
             Spacer(Modifier.height(8.dp))
             Text(
                 text = "C.P. Bazar, Barkur Chowk, Sirsi (U.K.)\n3-Device Cloud Sync & Offline Retail POS",
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f),
+                color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.92f),
                 textAlign = TextAlign.Center
             )
             Spacer(Modifier.height(28.dp))

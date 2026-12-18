@@ -207,23 +207,10 @@ test("Owner can manage user profile, settings, categories, products, and rates",
   );
 });
 
-test("Staff CANNOT change product rates, settings, categories, customer priceTier, or read audit_logs", async () => {
+test("Staff CANNOT change settings, categories, customer priceTier, or read audit_logs", async () => {
   await seedShopWorkspace();
   const staffDb = testEnv.authenticatedContext(STAFF_UID).firestore();
   const now = pastDate(1000);
-
-  // Staff blocked from altering retailRate
-  await assertFails(
-    staffDb
-      .collection("shops")
-      .doc(SHOP_ID)
-      .collection("products")
-      .doc("prod_steel_vessel")
-      .update({
-        retailRate: 10.0,
-        updatedAt: now,
-      })
-  );
 
   // Staff blocked from creating category
   await assertFails(
@@ -267,7 +254,7 @@ test("Staff CANNOT change product rates, settings, categories, customer priceTie
   );
 });
 
-test("Staff CAN query products, deduct stock on sale, create invoice & payment, and record Udari; CANNOT cancel invoice", async () => {
+test("Staff CAN add products with varieties, update per-kg rates, deduct stock, create invoice & payment, and record Udari; CANNOT cancel invoice", async () => {
   await seedShopWorkspace();
   const staffDb = testEnv.authenticatedContext(STAFF_UID).firestore();
   const ownerDb = testEnv.authenticatedContext(OWNER_UID).firestore();
@@ -288,7 +275,42 @@ test("Staff CAN query products, deduct stock on sale, create invoice & payment, 
     staffDb.collection("shops").doc(SHOP_ID).collection("products").get()
   );
 
-  // Staff deducts stock during billing
+  // Staff quick-adds a new product with multiple grade varieties
+  await assertSucceeds(
+    staffDb
+      .collection("shops")
+      .doc(SHOP_ID)
+      .collection("products")
+      .doc("prod_staff_quick")
+      .set({
+        shopId: SHOP_ID,
+        ownerUid: OWNER_UID,
+        memberUids: [OWNER_UID, STAFF_UID],
+        name: "Steel Kadai",
+        categoryId: "cat_steel",
+        categoryName: "STEEL",
+        unit: "kg",
+        retailRate: 280.0,
+        wholesaleRate: 260.0,
+        regularRate: 270.0,
+        specialRate: 255.0,
+        gstRate: 12.0,
+        varieties: [
+          { id: "var_202", name: "202 Light", retailRate: 280.0, wholesaleRate: 260.0, regularRate: 270.0, specialRate: 255.0, purchaseCost: 200.0, barcode: "", active: true },
+          { id: "var_304", name: "304 Heavy", retailRate: 360.0, wholesaleRate: 335.0, regularRate: 345.0, specialRate: 325.0, purchaseCost: 260.0, barcode: "", active: true },
+        ],
+        trackStock: true,
+        currentStock: 25.0,
+        purchasedStock: 25.0,
+        soldStock: 0.0,
+        lowStockThreshold: 5.0,
+        active: true,
+        createdAt: now,
+        updatedAt: now,
+      })
+  );
+
+  // Staff updates per-kg rate + stock during billing
   await assertSucceeds(
     staffDb
       .collection("shops")
@@ -296,6 +318,7 @@ test("Staff CAN query products, deduct stock on sale, create invoice & payment, 
       .collection("products")
       .doc("prod_steel_vessel")
       .update({
+        retailRate: 260.0,
         currentStock: 97.5,
         soldStock: 2.5,
         updatedAt: now,

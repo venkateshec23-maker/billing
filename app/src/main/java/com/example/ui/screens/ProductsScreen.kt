@@ -113,7 +113,11 @@ fun ProductsScreen(
                     p.name.contains(searchQuery, ignoreCase = true) ||
                     p.kannadaName.contains(searchQuery, ignoreCase = true) ||
                     p.barcode.equals(searchQuery.trim(), ignoreCase = true) ||
-                    p.categoryName.contains(searchQuery, ignoreCase = true))
+                    p.categoryName.contains(searchQuery, ignoreCase = true) ||
+                    p.varieties.any { v ->
+                        v.name.contains(searchQuery, ignoreCase = true) ||
+                            v.barcode.equals(searchQuery.trim(), ignoreCase = true)
+                    })
         }
     }
 
@@ -219,7 +223,7 @@ fun ProductsScreen(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                "Staff View: Rates, purchase costs, and catalogue editing are restricted to Owner.",
+                                "Staff Access: You can add items/varieties & update per-kg rates. Categories, stock adjustments & settings are Owner-only.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = OnSoftGoldContainer,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
@@ -252,8 +256,7 @@ fun ProductsScreen(
                                 Spacer(Modifier.height(8.dp))
                                 Text("No products match filters", style = MaterialTheme.typography.titleMedium)
                                 Text(
-                                    if (isOwner) "Tap + Add Product to create your first steel, brass, copper, or gift item."
-                                    else "Ask the Owner to add products to the shop catalogue.",
+                                    "Tap + Add Product to create a steel, brass, copper, or gift item and its varieties.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -267,7 +270,7 @@ fun ProductsScreen(
                         Card(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable(enabled = isOwner) {
+                                .clickable {
                                     isCreatingProduct = false
                                     editingProduct = prod
                                 },
@@ -331,12 +334,35 @@ fun ProductsScreen(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                    Text(
-                                        "Retail: ${BillingCalculator.formatInr(prod.retailRate)}/${prod.unit}" +
-                                            (if (prod.wholesaleRate > 0) " • Whole: ${BillingCalculator.formatInr(prod.wholesaleRate)}" else ""),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = ShopMaroon
-                                    )
+                                    val activeVars = prod.effectiveVarieties().filter { it.active }
+                                    if (prod.varieties.isNotEmpty()) {
+                                        val minRate = prod.minActiveRate(PriceTier.RETAIL)
+                                        val maxRate = prod.maxActiveRate(PriceTier.RETAIL)
+                                        val rangeText = if (maxRate > minRate + 0.01) {
+                                            "${BillingCalculator.formatInr(minRate)}–${BillingCalculator.formatInr(maxRate)}"
+                                        } else {
+                                            BillingCalculator.formatInr(minRate)
+                                        }
+                                        Text(
+                                            "Varieties (${activeVars.size}): $rangeText/${prod.unit}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = ShopMaroon
+                                        )
+                                        Text(
+                                            activeVars.joinToString(", ") { it.name },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MutedBronze,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    } else {
+                                        Text(
+                                            "Retail: ${BillingCalculator.formatInr(prod.retailRate)}/${prod.unit}" +
+                                                (if (prod.wholesaleRate > 0) " • Whole: ${BillingCalculator.formatInr(prod.wholesaleRate)}" else ""),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = ShopMaroon
+                                        )
+                                    }
                                     if (prod.trackStock) {
                                         Text(
                                             "Stock: ${BillingCalculator.formatQuantity(prod.currentStock, prod.unit, settings.weightPrecision)}" +
@@ -347,17 +373,20 @@ fun ProductsScreen(
                                     }
                                 }
 
-                                if (isOwner) {
-                                    Column(horizontalAlignment = Alignment.End) {
+                                Column(horizontalAlignment = Alignment.End) {
+                                    if (isOwner) {
                                         IconButton(onClick = { adjustingProduct = prod }) {
                                             Icon(Icons.Default.Exposure, contentDescription = "Adjust stock")
                                         }
-                                        IconButton(onClick = {
+                                    }
+                                    IconButton(
+                                        onClick = {
                                             isCreatingProduct = false
                                             editingProduct = prod
-                                        }) {
-                                            Icon(Icons.Default.Edit, contentDescription = "Edit product")
-                                        }
+                                        },
+                                        modifier = Modifier.testTag("edit_product_${prod.id}")
+                                    ) {
+                                        Icon(Icons.Default.Edit, contentDescription = "Edit product & rates")
                                     }
                                 }
                             }
@@ -367,26 +396,24 @@ fun ProductsScreen(
             }
         }
 
-        if (isOwner) {
-            ExtendedFloatingActionButton(
-                onClick = {
-                    isCreatingProduct = true
-                    editingProduct = Product(
-                        categoryId = categories.firstOrNull()?.id.orEmpty(),
-                        categoryName = categories.firstOrNull()?.name.orEmpty(),
-                        unit = "kg"
-                    )
-                },
-                icon = { Icon(Icons.Default.Add, contentDescription = null) },
-                text = { Text("Add Product") },
-                containerColor = ShopMaroon,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(16.dp)
-                    .testTag("add_product_fab")
-            )
-        }
+        ExtendedFloatingActionButton(
+            onClick = {
+                isCreatingProduct = true
+                editingProduct = Product(
+                    categoryId = categories.firstOrNull()?.id.orEmpty(),
+                    categoryName = categories.firstOrNull()?.name.orEmpty(),
+                    unit = "kg"
+                )
+            },
+            icon = { Icon(Icons.Default.Add, contentDescription = null) },
+            text = { Text("Add Product") },
+            containerColor = ShopMaroon,
+            contentColor = MaterialTheme.colorScheme.onPrimary,
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(16.dp)
+                .testTag("add_product_fab")
+        )
     }
 
     if (showCategoryManager && isOwner) {
@@ -694,6 +721,9 @@ private fun ProductEditorDialog(
     var currentStock by remember { mutableStateOf(initial.currentStock.toString()) }
     var lowThreshold by remember { mutableStateOf(initial.lowStockThreshold.toString()) }
     var active by remember { mutableStateOf(initial.active) }
+    var varieties by remember { mutableStateOf(initial.varieties) }
+    var editingVariant by remember { mutableStateOf<ProductVariant?>(null) }
+    var isCreatingVariant by remember { mutableStateOf(false) }
     var pickedImageUri by remember { mutableStateOf(existingImageUri) }
     var showBarcodeScanner by remember { mutableStateOf(false) }
 
@@ -918,12 +948,119 @@ private fun ProductEditorDialog(
                     }
                 }
 
+                HorizontalDivider()
+
+                // Unlimited Grade / Gauge / Brand Varieties Section
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "Grade / Gauge / Brand Varieties (${varieties.size})",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = ShopMaroon
+                        )
+                        Text(
+                            "Each variety has its own per-$unit rate & optional barcode",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MutedBronze
+                        )
+                    }
+                    FilledTonalButton(
+                        onClick = {
+                            isCreatingVariant = true
+                            editingVariant = ProductVariant(
+                                id = "var_${System.currentTimeMillis()}",
+                                retailRate = retailRate.toDoubleOrNull() ?: 0.0,
+                                wholesaleRate = wholesaleRate.toDoubleOrNull() ?: 0.0,
+                                regularRate = regularRate.toDoubleOrNull() ?: 0.0,
+                                specialRate = specialRate.toDoubleOrNull() ?: 0.0,
+                                purchaseCost = purchaseCost.toDoubleOrNull() ?: 0.0
+                            )
+                        },
+                        modifier = Modifier.height(48.dp).testTag("add_variety_in_editor_button")
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Variety")
+                    }
+                }
+
+                if (varieties.isEmpty()) {
+                    Surface(
+                        color = WarmSurfaceVariant,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            "No sub-varieties yet. Bills will use the base rates above, or tap + Variety to add grades like 202, 304, Heavy, Brand, etc.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MutedBronze,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        varieties.forEach { variant ->
+                            Surface(
+                                color = if (variant.active) SoftGoldContainer.copy(alpha = 0.55f) else MaterialTheme.colorScheme.surfaceVariant,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            variant.name + if (!variant.active) " (Disabled)" else "",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            "Retail ${BillingCalculator.formatInr(variant.retailRate)}/$unit" +
+                                                (if (variant.wholesaleRate > 0) " • Whole ${BillingCalculator.formatInr(variant.wholesaleRate)}" else "") +
+                                                (if (variant.barcode.isNotBlank()) " • #${variant.barcode}" else ""),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MutedBronze
+                                        )
+                                    }
+                                    IconButton(onClick = {
+                                        isCreatingVariant = false
+                                        editingVariant = variant
+                                    }) {
+                                        Icon(Icons.Default.Edit, contentDescription = "Edit variety ${variant.name}")
+                                    }
+                                    IconButton(onClick = {
+                                        varieties = varieties.filterNot { it.id == variant.id }
+                                    }) {
+                                        Icon(
+                                            Icons.Default.Delete,
+                                            contentDescription = "Remove variety ${variant.name}",
+                                            tint = MaterialTheme.colorScheme.error
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider()
+
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text("Active (Available for Billing)")
                     Switch(checked = active, onCheckedChange = { active = it })
                 }
 
-                val retailDouble = retailRate.toDoubleOrNull() ?: 0.0
+                val parsedRetail = retailRate.toDoubleOrNull() ?: 0.0
+                val fallbackVarietyRate = varieties.firstOrNull { it.active && it.retailRate > 0.0 }?.retailRate
+                    ?: varieties.firstOrNull { it.retailRate > 0.0 }?.retailRate
+                    ?: 0.0
+                val effectiveRetail = if (parsedRetail > 0.0) parsedRetail else fallbackVarietyRate
+
                 Button(
                     onClick = {
                         val catObj = categories.firstOrNull { it.id == selectedCatId }
@@ -938,7 +1075,7 @@ private fun ProductEditorDialog(
                             subcategoryId = subObj?.id.orEmpty(),
                             subcategoryName = subObj?.name.orEmpty(),
                             unit = resolvedUnit,
-                            retailRate = retailDouble,
+                            retailRate = effectiveRetail,
                             wholesaleRate = wholesaleRate.toDoubleOrNull() ?: 0.0,
                             regularRate = regularRate.toDoubleOrNull() ?: 0.0,
                             specialRate = specialRate.toDoubleOrNull() ?: 0.0,
@@ -946,6 +1083,7 @@ private fun ProductEditorDialog(
                             hsnCode = hsnCode.trim(),
                             gstRate = gstRate.toDoubleOrNull() ?: 0.0,
                             barcode = barcode.trim(),
+                            varieties = varieties,
                             trackStock = trackStock,
                             currentStock = stockVal,
                             purchasedStock = if (isNew) stockVal.coerceAtLeast(0.0) else initial.purchasedStock,
@@ -954,15 +1092,35 @@ private fun ProductEditorDialog(
                         )
                         onSave(updated, pickedImageUri)
                     },
-                    enabled = name.isNotBlank() && retailDouble > 0.0,
+                    enabled = name.isNotBlank() && effectiveRetail > 0.0,
                     modifier = Modifier.fillMaxWidth().height(50.dp).testTag("save_product_button")
                 ) {
                     Icon(Icons.Default.Save, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
-                    Text("Save Product")
+                    Text(if (isNew) "Save Product" else "Save Changes")
                 }
             }
         }
+    }
+
+    editingVariant?.let { targetVar ->
+        VariantEditorDialog(
+            initial = targetVar,
+            unit = customUnit.trim().ifBlank { unit },
+            isNew = isCreatingVariant,
+            onSave = { savedVar ->
+                varieties = if (varieties.any { it.id == savedVar.id }) {
+                    varieties.map { if (it.id == savedVar.id) savedVar else it }
+                } else {
+                    varieties + savedVar
+                }
+                if (retailRate.isBlank() && savedVar.retailRate > 0.0) {
+                    retailRate = savedVar.retailRate.toString()
+                }
+                editingVariant = null
+            },
+            onDismiss = { editingVariant = null }
+        )
     }
 
     if (showBarcodeScanner) {
@@ -973,6 +1131,149 @@ private fun ProductEditorDialog(
                 showBarcodeScanner = false
             },
             onDismiss = { showBarcodeScanner = false }
+        )
+    }
+}
+
+@Composable
+private fun VariantEditorDialog(
+    initial: ProductVariant,
+    unit: String,
+    isNew: Boolean,
+    onSave: (ProductVariant) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var varName by remember(initial.id) { mutableStateOf(initial.name) }
+    var retail by remember(initial.id) { mutableStateOf(if (initial.retailRate > 0) initial.retailRate.toString() else "") }
+    var wholesale by remember(initial.id) { mutableStateOf(if (initial.wholesaleRate > 0) initial.wholesaleRate.toString() else "") }
+    var regular by remember(initial.id) { mutableStateOf(if (initial.regularRate > 0) initial.regularRate.toString() else "") }
+    var special by remember(initial.id) { mutableStateOf(if (initial.specialRate > 0) initial.specialRate.toString() else "") }
+    var cost by remember(initial.id) { mutableStateOf(if (initial.purchaseCost > 0) initial.purchaseCost.toString() else "") }
+    var barcode by remember(initial.id) { mutableStateOf(initial.barcode) }
+    var active by remember(initial.id) { mutableStateOf(initial.active) }
+    var showScanner by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (isNew) "Add Variety / Grade" else "Edit Variety") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = varName,
+                    onValueChange = { varName = it },
+                    label = { Text("Variety / Grade / Brand Name *") },
+                    placeholder = { Text("e.g. 304 Heavy, 22 Gauge, Prestige") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("variant_editor_name_input")
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = retail,
+                        onValueChange = { retail = it },
+                        label = { Text("Retail ₹/$unit *") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f).testTag("variant_editor_retail_input")
+                    )
+                    OutlinedTextField(
+                        value = wholesale,
+                        onValueChange = { wholesale = it },
+                        label = { Text("Wholesale") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = regular,
+                        onValueChange = { regular = it },
+                        label = { Text("Regular") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = special,
+                        onValueChange = { special = it },
+                        label = { Text("Special") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                OutlinedTextField(
+                    value = cost,
+                    onValueChange = { cost = it },
+                    label = { Text("Purchase Cost (opt.)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = barcode,
+                        onValueChange = { barcode = it },
+                        label = { Text("Variety Barcode (opt.)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    FilledTonalIconButton(
+                        onClick = { showScanner = true },
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(Icons.Default.QrCodeScanner, contentDescription = "Scan variety barcode")
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Variety Active")
+                    Switch(checked = active, onCheckedChange = { active = it })
+                }
+            }
+        },
+        confirmButton = {
+            val r = retail.toDoubleOrNull() ?: 0.0
+            Button(
+                onClick = {
+                    onSave(
+                        initial.copy(
+                            name = varName.trim(),
+                            retailRate = r,
+                            wholesaleRate = wholesale.toDoubleOrNull() ?: 0.0,
+                            regularRate = regular.toDoubleOrNull() ?: 0.0,
+                            specialRate = special.toDoubleOrNull() ?: 0.0,
+                            purchaseCost = cost.toDoubleOrNull() ?: 0.0,
+                            barcode = barcode.trim(),
+                            active = active
+                        )
+                    )
+                },
+                enabled = varName.isNotBlank() && r > 0.0,
+                modifier = Modifier.testTag("variant_editor_save_button")
+            ) {
+                Text("Save Variety")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+
+    if (showScanner) {
+        BarcodeScannerDialog(
+            title = "Scan Variety Barcode",
+            onBarcodeScanned = { code ->
+                barcode = code
+                showScanner = false
+            },
+            onDismiss = { showScanner = false }
         )
     }
 }

@@ -123,6 +123,7 @@
         "hsnCode": { "type": "string" },
         "gstRate": { "type": "number" },
         "barcode": { "type": "string" },
+        "varieties": { "type": "array" },
         "trackStock": { "type": "boolean" },
         "currentStock": { "type": "number" },
         "purchasedStock": { "type": "number" },

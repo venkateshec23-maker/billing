@@ -101,6 +101,7 @@ class ShopRepository(
     val shopQrUriFlow: Flow<String> = prefs.shopQrUri
     val productImagesFlow: Flow<Map<String, String>> = prefs.productImagesMap
     val pinLockEnabledFlow: Flow<Boolean> = prefs.pinLockEnabled
+    val scannedUpiInfoFlow: Flow<Pair<String, String>> = prefs.scannedUpiInfo
 
     fun observeSettings(shopId: String): Flow<ShopSettings> =
         dao.observeSettings(shopId).map { it?.toDomain() ?: ShopSettings(shopId = shopId) }
@@ -639,6 +640,7 @@ class ShopRepository(
     }
 
     suspend fun setShopQrImageUri(uri: String) = prefs.setShopQrUri(uri)
+    suspend fun setScannedUpiInfo(upiId: String, payeeName: String) = prefs.setScannedUpiInfo(upiId, payeeName)
     suspend fun setProductImageUri(productId: String, uri: String) = prefs.setProductImageUri(productId, uri)
 
     // --- CATEGORIES & SUBCATEGORIES ---
@@ -752,24 +754,50 @@ class ShopRepository(
         return try {
             val uid = requireUserId()
             val members = currentMembers(shopId, uid)
+            val shopOwnerUid = dao.getSettingsSync(shopId)?.ownerUid?.ifBlank { uid } ?: uid
             val id = if (isNew || product.id.isBlank()) "prod_${UUID.randomUUID().toString().replace("-", "").take(12)}" else product.id
             val existingLocal = if (!isNew) dao.getProductById(id)?.toDomain() else null
+            val normalizedVarieties = product.varieties
+                .filter { it.name.isNotBlank() }
+                .map { v ->
+                    v.copy(
+                        id = v.id.ifBlank { "var_${UUID.randomUUID().toString().replace("-", "").take(8)}" },
+                        name = v.name.trim().take(80),
+                        retailRate = v.retailRate.coerceAtLeast(0.0),
+                        wholesaleRate = v.wholesaleRate.coerceAtLeast(0.0),
+                        regularRate = v.regularRate.coerceAtLeast(0.0),
+                        specialRate = v.specialRate.coerceAtLeast(0.0),
+                        purchaseCost = v.purchaseCost.coerceAtLeast(0.0),
+                        barcode = v.barcode.trim().take(64)
+                    )
+                }
             val resolved = product.copy(
                 id = id,
                 shopId = shopId,
-                ownerUid = product.ownerUid.ifBlank { uid },
-                memberUids = members
+                ownerUid = product.ownerUid.ifBlank { shopOwnerUid },
+                memberUids = members,
+                varieties = normalizedVarieties
             )
             dao.upsertProduct(resolved.toEntity())
 
-            // Audit price change if rate changed
-            if (existingLocal != null && (existingLocal.retailRate != resolved.retailRate || existingLocal.wholesaleRate != resolved.wholesaleRate)) {
+            // Audit price/variety change if rate or varieties changed
+            if (existingLocal != null && (
+                    existingLocal.retailRate != resolved.retailRate ||
+                    existingLocal.wholesaleRate != resolved.wholesaleRate ||
+                    existingLocal.regularRate != resolved.regularRate ||
+                    existingLocal.specialRate != resolved.specialRate ||
+                    existingLocal.varieties != resolved.varieties
+                )
+            ) {
+                val varSummary = if (resolved.varieties.isNotEmpty()) {
+                    " | Varieties(${resolved.varieties.size}): " + resolved.varieties.take(4).joinToString(", ") { "${it.name}=₹${it.retailRate}" }
+                } else ""
                 recordAuditLog(
                     shopId = shopId,
                     ownerUid = resolved.ownerUid,
                     members = members,
                     action = "RATE_CHANGE",
-                    details = "${resolved.name}: Retail ${existingLocal.retailRate} -> ${resolved.retailRate}, Wholesale ${existingLocal.wholesaleRate} -> ${resolved.wholesaleRate}",
+                    details = "${resolved.name}: Retail ${existingLocal.retailRate} -> ${resolved.retailRate}, Wholesale ${existingLocal.wholesaleRate} -> ${resolved.wholesaleRate}$varSummary",
                     actorUid = actorUid
                 )
             }
@@ -1290,6 +1318,19 @@ class ShopRepository(
                                 "hsnCode" to prod.hsnCode.take(24),
                                 "gstRate" to prod.gstRate.coerceIn(0.0, 100.0),
                                 "barcode" to prod.barcode.take(64),
+                                "varieties" to prod.varieties.map { v ->
+                                    mapOf(
+                                        "id" to v.id.take(64),
+                                        "name" to v.name.take(80),
+                                        "retailRate" to v.retailRate.coerceAtLeast(0.0),
+                                        "wholesaleRate" to v.wholesaleRate.coerceAtLeast(0.0),
+                                        "regularRate" to v.regularRate.coerceAtLeast(0.0),
+                                        "specialRate" to v.specialRate.coerceAtLeast(0.0),
+                                        "purchaseCost" to v.purchaseCost.coerceAtLeast(0.0),
+                                        "barcode" to v.barcode.take(64),
+                                        "active" to v.active
+                                    )
+                                },
                                 "trackStock" to prod.trackStock,
                                 "currentStock" to prod.currentStock,
                                 "purchasedStock" to prod.purchasedStock.coerceAtLeast(0.0),
@@ -1673,7 +1714,11 @@ class ShopRepository(
                 "sgstAmount" to item.sgstAmount,
                 "igstAmount" to item.igstAmount,
                 "lineTotal" to item.lineTotal,
-                "purchaseCostSnapshot" to item.purchaseCostSnapshot
+                "purchaseCostSnapshot" to item.purchaseCostSnapshot,
+                "variantId" to item.variantId,
+                "variantName" to item.variantName,
+                "weightBreakdown" to item.weightBreakdown,
+                "tareWeightKg" to item.tareWeightKg
             )
         }
         val m = mutableMapOf<String, Any>(
@@ -1762,17 +1807,19 @@ class ShopRepository(
             val subcategories = dao.getSubcategoriesSync(shopId).map {
                 BackupSubcategory(it.id, it.categoryId, it.name)
             }
-            val products = dao.getProductsSync(shopId).map {
+            val products = dao.getProductsSync(shopId).map { entity ->
+                val dom = entity.toDomain()
                 BackupProduct(
-                    id = it.id, name = it.name, kannadaName = it.kannadaName,
-                    categoryId = it.categoryId, categoryName = it.categoryName,
-                    subcategoryId = it.subcategoryId, subcategoryName = it.subcategoryName,
-                    unit = it.unit, retailRate = it.retailRate, wholesaleRate = it.wholesaleRate,
-                    regularRate = it.regularRate, specialRate = it.specialRate,
-                    purchaseCost = it.purchaseCost, hsnCode = it.hsnCode, gstRate = it.gstRate,
-                    barcode = it.barcode, trackStock = it.trackStock, currentStock = it.currentStock,
-                    purchasedStock = it.purchasedStock, soldStock = it.soldStock,
-                    lowStockThreshold = it.lowStockThreshold, active = it.active
+                    id = dom.id, name = dom.name, kannadaName = dom.kannadaName,
+                    categoryId = dom.categoryId, categoryName = dom.categoryName,
+                    subcategoryId = dom.subcategoryId, subcategoryName = dom.subcategoryName,
+                    unit = dom.unit, retailRate = dom.retailRate, wholesaleRate = dom.wholesaleRate,
+                    regularRate = dom.regularRate, specialRate = dom.specialRate,
+                    purchaseCost = dom.purchaseCost, hsnCode = dom.hsnCode, gstRate = dom.gstRate,
+                    barcode = dom.barcode, trackStock = dom.trackStock, currentStock = dom.currentStock,
+                    purchasedStock = dom.purchasedStock, soldStock = dom.soldStock,
+                    lowStockThreshold = dom.lowStockThreshold, active = dom.active,
+                    varieties = dom.varieties
                 )
             }
             val customers = dao.getCustomersSync(shopId).map {
@@ -1899,7 +1946,8 @@ class ShopRepository(
                     purchaseCost = it.purchaseCost, hsnCode = it.hsnCode, gstRate = it.gstRate,
                     barcode = it.barcode, trackStock = it.trackStock, currentStock = it.currentStock,
                     purchasedStock = it.purchasedStock, soldStock = it.soldStock,
-                    lowStockThreshold = it.lowStockThreshold, active = it.active
+                    lowStockThreshold = it.lowStockThreshold, active = it.active,
+                    varieties = it.varieties
                 ).toEntity()
             })
             dao.upsertCustomers(payload.customers.map {

@@ -148,6 +148,7 @@ service cloud.firestore {
              (!('hsnCode' in data) || isBoundedString(data.hsnCode, 0, 24)) &&
              isNonNegNumber(data.gstRate) && data.gstRate <= 100 &&
              (!('barcode' in data) || isBoundedString(data.barcode, 0, 64)) &&
+             (!('varieties' in data) || (data.varieties is list && data.varieties.size() <= 100)) &&
              data.trackStock is bool &&
              (data.currentStock is int || data.currentStock is float) &&
              isNonNegNumber(data.purchasedStock) &&
@@ -385,24 +386,21 @@ service cloud.firestore {
         allow delete: if isSignedIn() && isValidId(subcategoryId) && isShopOwner(shopId);
       }
 
-      // 3d. Products (Owner controls rates/cost/catalogue; Staff can only update stock counts during billing)
+      // 3d. Products (Both Owner & Staff can add items/varieties & set per-kg rates; Owner-only delete)
       match /products/{productId} {
         allow get: if isSignedIn() && isValidId(productId) && isMemberOfDoc(existing());
         allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
         allow create: if isSignedIn() &&
                          isValidId(productId) &&
-                         isShopOwner(shopId) &&
-                         incoming().ownerUid == request.auth.uid &&
+                         isShopMember(shopId) &&
+                         incoming().ownerUid == get(/databases/$(database)/documents/shops/$(shopId)).data.ownerUid &&
                          isValidProduct(incoming(), shopId);
         allow update: if isSignedIn() &&
                          isValidId(productId) &&
+                         isShopMember(shopId) &&
                          isValidProduct(incoming(), shopId) &&
                          incoming().ownerUid == existing().ownerUid &&
-                         incoming().createdAt == existing().createdAt && (
-                           isShopOwner(shopId) ||
-                           (isShopMember(shopId) &&
-                             incoming().diff(existing()).affectedKeys().hasOnly(['currentStock', 'soldStock', 'updatedAt']))
-                         );
+                         incoming().createdAt == existing().createdAt;
         allow delete: if isSignedIn() && isValidId(productId) && isShopOwner(shopId);
       }
 

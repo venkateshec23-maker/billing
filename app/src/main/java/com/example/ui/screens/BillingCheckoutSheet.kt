@@ -1,6 +1,9 @@
 package com.example.ui.screens
 
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -14,8 +17,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -27,7 +32,9 @@ import com.example.domain.BillingCalculator
 import com.example.domain.UpiQrGenerator
 import com.example.model.*
 import com.example.ui.BillingCartState
+import com.example.ui.components.BarcodeScannerDialog
 import com.example.ui.theme.EmeraldPaid
+import com.example.ui.theme.EmeraldPaidContainer
 import com.example.ui.theme.ShopMaroon
 import com.example.ui.theme.SoftGoldContainer
 
@@ -38,6 +45,7 @@ fun BillingCheckoutDialog(
     customers: List<Customer>,
     settings: ShopSettings,
     shopQrUri: String,
+    resolvedUpiInfo: Pair<String, String>,
     onEditCartItem: (CartItem) -> Unit,
     onRemoveCartItem: (String) -> Unit,
     onSelectCustomer: (Customer?) -> Unit,
@@ -46,13 +54,18 @@ fun BillingCheckoutDialog(
     onSetBillDiscount: (Double) -> Unit,
     onSetPaymentInputs: (PaymentMethod, Double?, Double?, Boolean?) -> Unit,
     onSaveCustomerQuick: (Customer) -> Unit,
+    onExtractAndSaveUpi: (String, String) -> Unit,
     onSaveDraft: () -> Unit,
     onFinalize: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
     var customerSearch by remember { mutableStateOf("") }
     var showCustomerPicker by remember { mutableStateOf(false) }
     var showQuickAddCustomer by remember { mutableStateOf(false) }
+    var showStandeeScanner by remember { mutableStateOf(false) }
+    var qrExtractMessage by remember { mutableStateOf<String?>(null) }
+
     var discountText by remember(cart.billDiscount) {
         mutableStateOf(if (cart.billDiscount > 0.0) cart.billDiscount.toString() else "")
     }
@@ -62,7 +75,23 @@ fun BillingCheckoutDialog(
     var upiText by remember(cart.upiInput) {
         mutableStateOf(if (cart.upiInput > 0.0) cart.upiInput.toString() else "")
     }
-    var qrMode by remember { mutableStateOf(if (shopQrUri.isNotBlank()) 0 else 1) } // 0 = Shop QR, 1 = Owner UPI QR
+    // Always default to 1 (Fixed-Amount Dynamic UPI QR) so amount is pre-written on scan
+    var qrMode by remember { mutableStateOf(1) }
+
+    val qrPhotoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            val parsed = UpiQrGenerator.decodeUpiFromImageUri(context, uri)
+            if (parsed != null) {
+                onExtractAndSaveUpi(parsed.upiId, parsed.payeeName)
+                qrExtractMessage = "UPI ID detected: ${parsed.upiId}"
+                qrMode = 1
+            } else {
+                qrExtractMessage = "No UPI ID found in image. Try camera scan or enter UPI ID in Settings."
+            }
+        }
+    }
 
     val paySummary = remember(calculation.grandTotal, cart.paymentMethod, cart.cashInput, cart.upiInput, cart.upiConfirmed) {
         BillingCalculator.calculatePayments(
@@ -80,20 +109,23 @@ fun BillingCheckoutDialog(
         else -> 0.0
     }
 
-    val dynamicQrBitmap = remember(settings.ownerUpiId, settings.ownerUpiName, upiAmountForQr) {
+    val activeUpiId = resolvedUpiInfo.first
+    val activeUpiName = resolvedUpiInfo.second.ifBlank { settings.shopNameEn }
+
+    val dynamicQrBitmap = remember(activeUpiId, activeUpiName, upiAmountForQr) {
         val uri = UpiQrGenerator.buildUpiUri(
-            upiId = settings.ownerUpiId,
-            payeeName = settings.ownerUpiName,
+            upiId = activeUpiId,
+            payeeName = activeUpiName,
             amount = upiAmountForQr,
             transactionNote = settings.shopNameEn
         )
-        UpiQrGenerator.generateQrBitmap(uri, 420)
+        UpiQrGenerator.generateQrBitmap(uri, 460)
     }
 
     Dialog(onDismissRequest = onDismiss) {
         Card(
             shape = RoundedCornerShape(22.dp),
-            modifier = Modifier.fillMaxWidth().heightIn(max = 680.dp)
+            modifier = Modifier.fillMaxWidth().heightIn(max = 700.dp)
         ) {
             Column(
                 modifier = Modifier
@@ -115,6 +147,11 @@ fun BillingCheckoutDialog(
                 // Cart Items Review
                 Text("Cart Items (${cart.items.size})", style = MaterialTheme.typography.titleSmall)
                 cart.items.forEach { item ->
+                    val weightDetail = BillingCalculator.formatWeightBreakdown(
+                        item.weightEntriesKg,
+                        item.tareWeightKg,
+                        settings.weightPrecision
+                    )
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceVariant,
                         shape = RoundedCornerShape(10.dp),
@@ -125,11 +162,18 @@ fun BillingCheckoutDialog(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(item.product.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                Text(item.displayName(), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                                 Text(
                                     "${BillingCalculator.formatQuantity(item.quantity, item.product.unit, settings.weightPrecision)} × ${BillingCalculator.formatInr(item.unitRate)}",
                                     style = MaterialTheme.typography.bodySmall
                                 )
+                                if (weightDetail.isNotBlank()) {
+                                    Text(
+                                        weightDetail,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
                             Text(
                                 BillingCalculator.formatInr((item.quantity * item.unitRate - item.itemDiscount).coerceAtLeast(0.0)),
@@ -139,7 +183,7 @@ fun BillingCheckoutDialog(
                             IconButton(onClick = { onEditCartItem(item) }) {
                                 Icon(Icons.Default.Edit, contentDescription = "Edit item", modifier = Modifier.size(18.dp))
                             }
-                            IconButton(onClick = { onRemoveCartItem(item.product.id) }) {
+                            IconButton(onClick = { onRemoveCartItem(item.lineKey) }) {
                                 Icon(Icons.Default.Delete, contentDescription = "Remove item", modifier = Modifier.size(18.dp))
                             }
                         }
@@ -333,7 +377,7 @@ fun BillingCheckoutDialog(
                     }
                 }
 
-                // UPI QR Display & Manual Confirmation (for UPI or Split with UPI > 0)
+                // Fixed-Amount UPI QR Display & Manual Confirmation (for UPI or Split with UPI > 0)
                 if (cart.paymentMethod == PaymentMethod.UPI ||
                     (cart.paymentMethod == PaymentMethod.SPLIT && cart.upiInput > 0.0)
                 ) {
@@ -348,18 +392,98 @@ fun BillingCheckoutDialog(
                         ) {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 FilterChip(
-                                    selected = qrMode == 0,
-                                    onClick = { qrMode = 0 },
-                                    label = { Text("Shop QR") }
-                                )
-                                FilterChip(
                                     selected = qrMode == 1,
                                     onClick = { qrMode = 1 },
-                                    label = { Text("Owner UPI QR") }
+                                    label = { Text("Fixed-Amount QR") }
+                                )
+                                FilterChip(
+                                    selected = qrMode == 0,
+                                    onClick = { qrMode = 0 },
+                                    label = { Text("Standee Photo") }
                                 )
                             }
 
-                            if (qrMode == 0) {
+                            if (qrMode == 1) {
+                                if (dynamicQrBitmap != null) {
+                                    Surface(
+                                        color = Color.White,
+                                        shape = RoundedCornerShape(14.dp),
+                                        shadowElevation = 2.dp
+                                    ) {
+                                        Image(
+                                            bitmap = dynamicQrBitmap.asImageBitmap(),
+                                            contentDescription = "Fixed-Amount UPI QR",
+                                            modifier = Modifier.padding(10.dp).size(180.dp)
+                                        )
+                                    }
+                                    Surface(
+                                        color = EmeraldPaidContainer,
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally
+                                        ) {
+                                            Text(
+                                                "Amount Pre-filled: ${BillingCalculator.formatInr(upiAmountForQr)}",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                color = EmeraldPaid,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.testTag("fixed_upi_amount_badge")
+                                            )
+                                            Text(
+                                                "Payee: $activeUpiId • Auto-fills in GPay/PhonePe/Paytm",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    Surface(
+                                        color = SoftGoldContainer,
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally
+                                        ) {
+                                            Text(
+                                                "Scan your shop standee QR once so buyer UPI apps auto-fill ${BillingCalculator.formatInr(upiAmountForQr)}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                OutlinedButton(
+                                                    onClick = { showStandeeScanner = true },
+                                                    modifier = Modifier.weight(1f).height(48.dp)
+                                                ) {
+                                                    Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                                                    Spacer(Modifier.width(4.dp))
+                                                    Text("Scan QR")
+                                                }
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        qrPhotoPicker.launch(
+                                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                                        )
+                                                    },
+                                                    modifier = Modifier.weight(1f).height(48.dp)
+                                                ) {
+                                                    Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                                                    Spacer(Modifier.width(4.dp))
+                                                    Text("From Photo")
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
                                 if (shopQrUri.isNotBlank()) {
                                     AsyncImage(
                                         model = Uri.parse(shopQrUri),
@@ -367,29 +491,25 @@ fun BillingCheckoutDialog(
                                         modifier = Modifier.size(170.dp).clip(RoundedCornerShape(10.dp)),
                                         contentScale = ContentScale.Fit
                                     )
+                                    Text(
+                                        "Static standee photo (buyer types amount manually)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 } else {
                                     Text(
                                         "No Shop QR uploaded yet. Upload in Settings -> Payment QR.",
                                         style = MaterialTheme.typography.bodySmall
                                     )
                                 }
-                            } else {
-                                if (dynamicQrBitmap != null) {
-                                    Image(
-                                        bitmap = dynamicQrBitmap.asImageBitmap(),
-                                        contentDescription = "Dynamic Owner UPI QR",
-                                        modifier = Modifier.size(170.dp)
-                                    )
-                                    Text(
-                                        "${settings.ownerUpiId} • ${BillingCalculator.formatInr(upiAmountForQr)}",
-                                        style = MaterialTheme.typography.labelMedium
-                                    )
-                                } else {
-                                    Text(
-                                        "Configure a verified UPI ID in Settings -> Payment QR to generate dynamic QR.",
-                                        style = MaterialTheme.typography.bodySmall
-                                    )
-                                }
+                            }
+
+                            if (!qrExtractMessage.isNullOrBlank()) {
+                                Text(
+                                    qrExtractMessage!!,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ShopMaroon
+                                )
                             }
 
                             Row(
@@ -441,6 +561,24 @@ fun BillingCheckoutDialog(
                 }
             }
         }
+    }
+
+    if (showStandeeScanner) {
+        BarcodeScannerDialog(
+            title = "Scan Shop Counter UPI QR",
+            onBarcodeScanned = { raw ->
+                showStandeeScanner = false
+                val parsed = UpiQrGenerator.extractUpiFromUriText(raw)
+                if (parsed != null) {
+                    onExtractAndSaveUpi(parsed.upiId, parsed.payeeName)
+                    qrExtractMessage = "UPI ID detected: ${parsed.upiId}"
+                    qrMode = 1
+                } else {
+                    qrExtractMessage = "Could not extract a UPI ID (pa=...) from scanned QR."
+                }
+            },
+            onDismiss = { showStandeeScanner = false }
+        )
     }
 
     if (showQuickAddCustomer) {

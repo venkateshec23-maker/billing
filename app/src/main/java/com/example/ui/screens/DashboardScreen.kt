@@ -72,14 +72,14 @@ fun DashboardScreen(
         contentPadding = PaddingValues(bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Maroon & Gold POS Header
+        // Bright Saffron & Warm Gold POS Header
         item {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(
                         Brush.horizontalGradient(
-                            colors = listOf(ShopMaroon, ShopMaroonDark)
+                            colors = listOf(SaffronBright, SaffronPrimary)
                         )
                     )
                     .padding(horizontal = 16.dp, vertical = 16.dp)
@@ -100,7 +100,7 @@ fun DashboardScreen(
                                 modifier = Modifier
                                     .size(52.dp)
                                     .clip(CircleShape)
-                                    .border(2.dp, TempleGold, CircleShape),
+                                    .border(2.dp, WarmGoldBright, CircleShape),
                                 contentScale = ContentScale.Crop
                             )
                             Spacer(Modifier.width(12.dp))
@@ -115,7 +115,7 @@ fun DashboardScreen(
                                 Text(
                                     text = settings.shopNameKn,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = TempleGoldBright,
+                                    color = SoftGoldContainer,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -124,13 +124,13 @@ fun DashboardScreen(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     Surface(
-                                        color = TempleGold.copy(alpha = 0.25f),
+                                        color = Color.White.copy(alpha = 0.22f),
                                         shape = RoundedCornerShape(6.dp)
                                     ) {
                                         Text(
                                             text = "${if (isOwner) "OWNER" else "STAFF"} • $deviceCode",
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = TempleGoldBright,
+                                            color = Color.White,
                                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                         )
                                     }
@@ -173,8 +173,8 @@ fun DashboardScreen(
                     Button(
                         onClick = onNewBillClick,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = TempleGold,
-                            contentColor = Color(0xFF281700)
+                            containerColor = WarmGoldBright,
+                            contentColor = EspressoInk
                         ),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier

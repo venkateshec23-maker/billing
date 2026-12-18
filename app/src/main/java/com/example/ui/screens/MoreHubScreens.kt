@@ -62,6 +62,7 @@ fun MoreHubScreen(
     workspace: ShopWorkspace?,
     settings: ShopSettings,
     shopQrUri: String,
+    resolvedUpiInfo: Pair<String, String> = settings.ownerUpiId to settings.ownerUpiName,
     products: List<Product>,
     customers: List<Customer>,
     invoices: List<Invoice>,
@@ -107,6 +108,7 @@ fun MoreHubScreen(
             customers = customers,
             settings = settings,
             shopQrUri = shopQrUri,
+            resolvedUpiInfo = resolvedUpiInfo,
             onBack = { onSelectSubScreen(MoreSubScreen.MENU) },
             onOpenInvoiceDetail = onOpenInvoiceDetail,
             onResumeDraft = onResumeDraft,
@@ -348,6 +350,7 @@ private fun BillHistoryScreen(
     customers: List<Customer>,
     settings: ShopSettings,
     shopQrUri: String,
+    resolvedUpiInfo: Pair<String, String> = settings.ownerUpiId to settings.ownerUpiName,
     onBack: () -> Unit,
     onOpenInvoiceDetail: (Invoice) -> Unit,
     onResumeDraft: (Invoice) -> Unit,
@@ -518,6 +521,7 @@ private fun BillHistoryScreen(
             invoice = inv,
             settings = settings,
             shopQrUri = shopQrUri,
+            resolvedUpiInfo = resolvedUpiInfo,
             onConfirm = { amt, method, upiOk, note ->
                 onRecordRepayment(cust, inv, amt, method, upiOk, note)
                 repayTarget = null

@@ -132,6 +132,28 @@ data class Subcategory(
 
 @Keep
 @IgnoreExtraProperties
+@Serializable
+data class ProductVariant(
+    val id: String = "",
+    val name: String = "",
+    val retailRate: Double = 0.0,
+    val wholesaleRate: Double = 0.0,
+    val regularRate: Double = 0.0,
+    val specialRate: Double = 0.0,
+    val purchaseCost: Double = 0.0,
+    val barcode: String = "",
+    val active: Boolean = true
+) {
+    fun rateForTier(tier: PriceTier): Double = when (tier) {
+        PriceTier.RETAIL -> retailRate
+        PriceTier.WHOLESALE -> if (wholesaleRate > 0.0) wholesaleRate else retailRate
+        PriceTier.REGULAR -> if (regularRate > 0.0) regularRate else retailRate
+        PriceTier.SPECIAL -> if (specialRate > 0.0) specialRate else retailRate
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
 data class Product(
     @DocumentId val id: String = "",
     val shopId: String = "",
@@ -152,6 +174,7 @@ data class Product(
     val hsnCode: String = "",
     val gstRate: Double = 0.0,
     val barcode: String = "",
+    val varieties: List<ProductVariant> = emptyList(),
     val trackStock: Boolean = true,
     val currentStock: Double = 0.0,
     val purchasedStock: Double = 0.0,
@@ -161,11 +184,43 @@ data class Product(
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
+    fun effectiveVarieties(): List<ProductVariant> = varieties.filter { it.active && it.name.isNotBlank() }
+
+    fun findVariant(variantId: String?): ProductVariant? {
+        if (variantId.isNullOrBlank()) return null
+        return varieties.firstOrNull { it.id == variantId }
+    }
+
+    fun findVariantByBarcode(code: String): ProductVariant? {
+        val clean = code.trim()
+        if (clean.isBlank()) return null
+        return varieties.firstOrNull { it.active && it.barcode.equals(clean, ignoreCase = true) }
+    }
+
     fun rateForTier(tier: PriceTier): Double = when (tier) {
         PriceTier.RETAIL -> retailRate
         PriceTier.WHOLESALE -> if (wholesaleRate > 0.0) wholesaleRate else retailRate
         PriceTier.REGULAR -> if (regularRate > 0.0) regularRate else retailRate
         PriceTier.SPECIAL -> if (specialRate > 0.0) specialRate else retailRate
+    }
+
+    fun rateForTier(tier: PriceTier, variantId: String?): Double {
+        val v = findVariant(variantId)
+        return if (v != null) v.rateForTier(tier) else rateForTier(tier)
+    }
+
+    fun hasMultipleRates(): Boolean = effectiveVarieties().size > 1
+
+    fun minActiveRate(tier: PriceTier): Double {
+        val activeVars = effectiveVarieties()
+        if (activeVars.isEmpty()) return rateForTier(tier)
+        return activeVars.minOf { it.rateForTier(tier) }
+    }
+
+    fun maxActiveRate(tier: PriceTier): Double {
+        val activeVars = effectiveVarieties()
+        if (activeVars.isEmpty()) return rateForTier(tier)
+        return activeVars.maxOf { it.rateForTier(tier) }
     }
 
     fun isWeightUnit(): Boolean {
@@ -209,8 +264,15 @@ data class InvoiceLineItem(
     val sgstAmount: Double = 0.0,
     val igstAmount: Double = 0.0,
     val lineTotal: Double = 0.0,
-    val purchaseCostSnapshot: Double = 0.0
-)
+    val purchaseCostSnapshot: Double = 0.0,
+    val variantId: String = "",
+    val variantName: String = "",
+    val weightBreakdown: String = "",
+    val tareWeightKg: Double = 0.0
+) {
+    fun displayName(): String =
+        if (variantName.isNotBlank()) "$productName — $variantName" else productName
+}
 
 @Keep
 @IgnoreExtraProperties
@@ -327,10 +389,18 @@ data class AuditLogEntry(
 
 data class CartItem(
     val product: Product,
-    val quantity: Double, // in product's billing unit (kg if weight-based, else pcs/box/set/litre)
+    val quantity: Double, // in product's billing unit (net kg if weight-based, else pcs/box/set/litre)
     val unitRate: Double,
-    val itemDiscount: Double = 0.0
-)
+    val itemDiscount: Double = 0.0,
+    val variantId: String = "",
+    val variantName: String = "",
+    val weightEntriesKg: List<Double> = emptyList(),
+    val tareWeightKg: Double = 0.0
+) {
+    val lineKey: String get() = "${product.id}::$variantId"
+    fun displayName(): String =
+        if (variantName.isNotBlank()) "${product.name} — $variantName" else product.name
+}
 
 @Serializable
 data class BackupCategory(
@@ -369,7 +439,8 @@ data class BackupProduct(
     val purchasedStock: Double = 0.0,
     val soldStock: Double = 0.0,
     val lowStockThreshold: Double = 5.0,
-    val active: Boolean = true
+    val active: Boolean = true,
+    val varieties: List<ProductVariant> = emptyList()
 )
 
 @Serializable

@@ -1,51 +1,29 @@
 package com.example.ui.theme
 
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
-private val DarkColorScheme = darkColorScheme(
-    primary = DarkMaroonPrimary,
-    onPrimary = DarkOnMaroon,
-    primaryContainer = DarkMaroonContainer,
-    onPrimaryContainer = Color(0xFFFFDADA),
-    secondary = DarkGoldSecondary,
-    onSecondary = Color(0xFF3E2800),
-    secondaryContainer = Color(0xFF5A3D00),
-    onSecondaryContainer = SoftGoldContainer,
-    tertiary = TempleGoldBright,
-    background = DarkBackground,
-    onBackground = DarkOnSurface,
-    surface = DarkSurface,
-    onSurface = DarkOnSurface,
-    surfaceVariant = DarkSurfaceVariant,
-    onSurfaceVariant = Color(0xFFD5C3B8),
-    outline = Color(0xFF6B594F),
-    outlineVariant = Color(0xFF473732),
-    error = Color(0xFFFFB4AB)
-)
-
-private val LightColorScheme = lightColorScheme(
-    primary = ShopMaroon,
-    onPrimary = Color(0xFFFFFBF5),
-    primaryContainer = ShopMaroonContainer,
-    onPrimaryContainer = OnShopMaroonContainer,
-    secondary = TempleGold,
-    onSecondary = Color(0xFFFFFFFF),
+// Always-bright daylight color scheme for clear shop counter visibility
+private val DaylightColorScheme = lightColorScheme(
+    primary = SaffronPrimary,
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = SaffronContainer,
+    onPrimaryContainer = OnSaffronContainer,
+    secondary = WarmGold,
+    onSecondary = Color(0xFF281700),
     secondaryContainer = SoftGoldContainer,
     onSecondaryContainer = OnSoftGoldContainer,
-    tertiary = ShopMaroonDark,
-    onTertiary = Color(0xFFFFFBF5),
-    background = PorcelainBackground,
-    onBackground = InkCharcoal,
+    tertiary = SaffronDeep,
+    onTertiary = Color(0xFFFFFFFF),
+    background = IvoryBackground,
+    onBackground = EspressoInk,
     surface = CardWhite,
-    onSurface = InkCharcoal,
+    onSurface = EspressoInk,
     surfaceVariant = WarmSurfaceVariant,
     onSurfaceVariant = MutedBronze,
     outline = WarmOutline,
@@ -53,7 +31,7 @@ private val LightColorScheme = lightColorScheme(
     error = CrimsonUdari,
     onError = Color(0xFFFFFFFF),
     errorContainer = CrimsonUdariContainer,
-    onErrorContainer = Color(0xFF410E0B)
+    onErrorContainer = Color(0xFF7F1D1D)
 )
 
 val ShreeSaiShapes = Shapes(
@@ -65,12 +43,10 @@ val ShreeSaiShapes = Shapes(
 
 @Composable
 fun ShreeSaiTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
     content: @Composable () -> Unit,
 ) {
-    val colorScheme = if (darkTheme) DarkColorScheme else LightColorScheme
     MaterialTheme(
-        colorScheme = colorScheme,
+        colorScheme = DaylightColorScheme,
         typography = Typography,
         shapes = ShreeSaiShapes,
         content = content

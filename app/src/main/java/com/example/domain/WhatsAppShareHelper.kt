@@ -25,6 +25,19 @@ object WhatsAppShareHelper {
             appendLine()
             appendLine("Invoice No: ${invoice.invoiceNumber}")
             appendLine("Date: $dateStr")
+            if (invoice.items.isNotEmpty()) {
+                appendLine()
+                invoice.items.take(12).forEachIndexed { index, item ->
+                    val qty = BillingCalculator.formatQuantity(item.quantity, item.unit, settings.weightPrecision)
+                    val rate = BillingCalculator.formatInr(item.rate)
+                    val total = BillingCalculator.formatInr(item.lineTotal)
+                    appendLine("${index + 1}. ${item.displayName()} — $qty × $rate = $total")
+                }
+                if (invoice.items.size > 12) {
+                    appendLine("... +${invoice.items.size - 12} more items")
+                }
+                appendLine()
+            }
             appendLine("Total Amount: ${BillingCalculator.formatInr(invoice.grandTotal)}")
             appendLine("Paid: ${BillingCalculator.formatInr(invoice.paidAmount)}")
             appendLine("Balance: ${BillingCalculator.formatInr(invoice.balanceAmount)}")
