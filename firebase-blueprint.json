@@ -1,0 +1,330 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated shop member profile linking Google UID to active shop workspace and device code.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "email": { "type": "string" },
+        "displayName": { "type": "string" },
+        "activeShopId": { "type": "string" },
+        "role": { "type": "string", "enum": ["OWNER", "STAFF"] },
+        "deviceCode": { "type": "string", "enum": ["D1", "D2", "D3"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "displayName", "role", "deviceCode", "createdAt", "updatedAt"]
+    },
+    "ShopInvite": {
+      "title": "ShopInvite",
+      "description": "Lookup record keyed by 6-character join code to connect a staff device to a shop workspace.",
+      "type": "object",
+      "properties": {
+        "joinCode": { "type": "string" },
+        "shopId": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["joinCode", "shopId", "ownerUid", "active", "createdAt"]
+    },
+    "ShopWorkspace": {
+      "title": "ShopWorkspace",
+      "description": "Top-level multi-device shop container with owner UID, member UIDs, and join code.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "joinCode": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "ownerUid", "joinCode", "memberUids", "createdAt", "updatedAt"]
+    },
+    "ShopSettings": {
+      "title": "ShopSettings",
+      "description": "Shop profile, GST defaults, precision, payment QR config, and hashed Shop PIN.",
+      "type": "object",
+      "properties": {
+        "shopId": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "shopNameEn": { "type": "string" },
+        "shopNameKn": { "type": "string" },
+        "address": { "type": "string" },
+        "contacts": { "type": "string" },
+        "gstin": { "type": "string" },
+        "defaultGstEnabled": { "type": "boolean" },
+        "includeKannadaOnInvoice": { "type": "boolean" },
+        "weightPrecision": { "type": "integer" },
+        "roundingMode": { "type": "string", "enum": ["NEAREST_RUPEE", "TWO_DECIMALS", "ROUND_UP"] },
+        "ownerUpiId": { "type": "string" },
+        "ownerUpiName": { "type": "string" },
+        "shopQrLabel": { "type": "string" },
+        "pinHash": { "type": "string" },
+        "pinSalt": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["shopId", "ownerUid", "memberUids", "shopNameEn", "shopNameKn", "address", "contacts", "gstin", "defaultGstEnabled", "includeKannadaOnInvoice", "weightPrecision", "roundingMode", "createdAt", "updatedAt"]
+    },
+    "Category": {
+      "title": "Category",
+      "description": "Editable retail product category.",
+      "type": "object",
+      "properties": {
+        "shopId": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "name": { "type": "string" },
+        "sortOrder": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["shopId", "ownerUid", "memberUids", "name", "sortOrder", "createdAt", "updatedAt"]
+    },
+    "Subcategory": {
+      "title": "Subcategory",
+      "description": "Editable subcategory belonging to a parent Category.",
+      "type": "object",
+      "properties": {
+        "shopId": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "categoryId": { "type": "string" },
+        "name": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["shopId", "ownerUid", "memberUids", "categoryId", "name", "createdAt", "updatedAt"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Retail item with billing unit, 4 tier rates, optional purchase cost, GST/HSN, barcode, and inventory.",
+      "type": "object",
+      "properties": {
+        "shopId": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "name": { "type": "string" },
+        "kannadaName": { "type": "string" },
+        "categoryId": { "type": "string" },
+        "categoryName": { "type": "string" },
+        "subcategoryId": { "type": "string" },
+        "subcategoryName": { "type": "string" },
+        "unit": { "type": "string" },
+        "retailRate": { "type": "number" },
+        "wholesaleRate": { "type": "number" },
+        "regularRate": { "type": "number" },
+        "specialRate": { "type": "number" },
+        "purchaseCost": { "type": "number" },
+        "hsnCode": { "type": "string" },
+        "gstRate": { "type": "number" },
+        "barcode": { "type": "string" },
+        "trackStock": { "type": "boolean" },
+        "currentStock": { "type": "number" },
+        "purchasedStock": { "type": "number" },
+        "soldStock": { "type": "number" },
+        "lowStockThreshold": { "type": "number" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["shopId", "ownerUid", "memberUids", "name", "categoryId", "categoryName", "unit", "retailRate", "wholesaleRate", "regularRate", "specialRate", "gstRate", "trackStock", "currentStock", "purchasedStock", "soldStock", "lowStockThreshold", "active", "createdAt", "updatedAt"]
+    },
+    "Customer": {
+      "title": "Customer",
+      "description": "Shop customer with optional mobile/address, price tier, and Udari balance summary.",
+      "type": "object",
+      "properties": {
+        "shopId": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "name": { "type": "string" },
+        "mobile": { "type": "string" },
+        "address": { "type": "string" },
+        "priceTier": { "type": "string", "enum": ["RETAIL", "WHOLESALE", "REGULAR", "SPECIAL"] },
+        "totalPurchases": { "type": "number" },
+        "totalPaid": { "type": "number" },
+        "outstandingUdari": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["shopId", "ownerUid", "memberUids", "name", "priceTier", "totalPurchases", "totalPaid", "outstandingUdari", "createdAt", "updatedAt"]
+    },
+    "Invoice": {
+      "title": "Invoice",
+      "description": "Immutable-numbered retail/GST invoice with serialized line items, split payments, and sync metadata.",
+      "type": "object",
+      "properties": {
+        "shopId": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "invoiceNumber": { "type": "string" },
+        "idempotencyKey": { "type": "string" },
+        "deviceCode": { "type": "string" },
+        "createdByUid": { "type": "string" },
+        "createdByName": { "type": "string" },
+        "customerId": { "type": "string" },
+        "customerName": { "type": "string" },
+        "customerMobile": { "type": "string" },
+        "priceTier": { "type": "string" },
+        "gstInvoice": { "type": "boolean" },
+        "interstate": { "type": "boolean" },
+        "taxInclusive": { "type": "boolean" },
+        "draft": { "type": "boolean" },
+        "subtotal": { "type": "number" },
+        "itemDiscountsTotal": { "type": "number" },
+        "billDiscount": { "type": "number" },
+        "taxableValue": { "type": "number" },
+        "cgstTotal": { "type": "number" },
+        "sgstTotal": { "type": "number" },
+        "igstTotal": { "type": "number" },
+        "grandTotal": { "type": "number" },
+        "cashPaid": { "type": "number" },
+        "upiPaid": { "type": "number" },
+        "paidAmount": { "type": "number" },
+        "balanceAmount": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["CASH", "UPI", "CREDIT_UDARI", "SPLIT", "DRAFT"] },
+        "paymentStatus": { "type": "string", "enum": ["PAID", "PARTIALLY_PAID", "CREDIT_UDARI", "DRAFT", "CANCELLED"] },
+        "upiConfirmed": { "type": "boolean" },
+        "items": { "type": "array" },
+        "cancelReason": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["shopId", "ownerUid", "memberUids", "invoiceNumber", "idempotencyKey", "deviceCode", "createdByUid", "customerName", "priceTier", "gstInvoice", "interstate", "taxInclusive", "draft", "subtotal", "itemDiscountsTotal", "billDiscount", "taxableValue", "cgstTotal", "sgstTotal", "igstTotal", "grandTotal", "cashPaid", "upiPaid", "paidAmount", "balanceAmount", "paymentMethod", "paymentStatus", "upiConfirmed", "items", "createdAt", "updatedAt"]
+    },
+    "PaymentRecord": {
+      "title": "PaymentRecord",
+      "description": "Immutable payment transaction tied to an invoice or customer Udari repayment.",
+      "type": "object",
+      "properties": {
+        "shopId": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "invoiceId": { "type": "string" },
+        "invoiceNumber": { "type": "string" },
+        "customerId": { "type": "string" },
+        "customerName": { "type": "string" },
+        "method": { "type": "string", "enum": ["CASH", "UPI"] },
+        "amount": { "type": "number" },
+        "upiConfirmed": { "type": "boolean" },
+        "collectedByUid": { "type": "string" },
+        "note": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["shopId", "ownerUid", "memberUids", "invoiceId", "invoiceNumber", "customerName", "method", "amount", "upiConfirmed", "collectedByUid", "createdAt"]
+    },
+    "UdariEntry": {
+      "title": "UdariEntry",
+      "description": "Append-only customer credit ledger entry for credit sales, repayments, and owner-authorized reversals.",
+      "type": "object",
+      "properties": {
+        "shopId": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "customerId": { "type": "string" },
+        "customerName": { "type": "string" },
+        "invoiceId": { "type": "string" },
+        "invoiceNumber": { "type": "string" },
+        "entryType": { "type": "string", "enum": ["CREDIT_DEBIT", "REPAYMENT", "REVERSAL"] },
+        "amount": { "type": "number" },
+        "method": { "type": "string" },
+        "note": { "type": "string" },
+        "recordedByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["shopId", "ownerUid", "memberUids", "customerId", "customerName", "entryType", "amount", "recordedByUid", "createdAt"]
+    },
+    "StockAdjustment": {
+      "title": "StockAdjustment",
+      "description": "Owner-authorized stock purchase or correction entry with audit reason.",
+      "type": "object",
+      "properties": {
+        "shopId": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "productId": { "type": "string" },
+        "productName": { "type": "string" },
+        "adjustmentType": { "type": "string", "enum": ["OPENING", "PURCHASE", "CORRECTION"] },
+        "delta": { "type": "number" },
+        "reason": { "type": "string" },
+        "recordedByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["shopId", "ownerUid", "memberUids", "productId", "productName", "adjustmentType", "delta", "reason", "recordedByUid", "createdAt"]
+    },
+    "AuditLogEntry": {
+      "title": "AuditLogEntry",
+      "description": "Immutable audit record for rate changes, bill cancellations, and backup restores.",
+      "type": "object",
+      "properties": {
+        "shopId": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "action": { "type": "string" },
+        "details": { "type": "string" },
+        "actorUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["shopId", "ownerUid", "memberUids", "action", "details", "actorUid", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Authenticated user's shop binding and device code."
+    },
+    "/shop_invites/{inviteId}": {
+      "schema": { "$ref": "#/entities/ShopInvite" },
+      "description": "Direct join-code lookup document for staff devices."
+    },
+    "/shops/{shopId}": {
+      "schema": { "$ref": "#/entities/ShopWorkspace" },
+      "description": "Multi-device shop workspace root."
+    },
+    "/shops/{shopId}/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/ShopSettings" },
+      "description": "Shop settings document (config)."
+    },
+    "/shops/{shopId}/categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/Category" },
+      "description": "Editable product categories."
+    },
+    "/shops/{shopId}/subcategories/{subcategoryId}": {
+      "schema": { "$ref": "#/entities/Subcategory" },
+      "description": "Editable subcategories."
+    },
+    "/shops/{shopId}/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Shared product catalogue with 4 price tiers and inventory."
+    },
+    "/shops/{shopId}/customers/{customerId}": {
+      "schema": { "$ref": "#/entities/Customer" },
+      "description": "Shared customer database and Udari totals."
+    },
+    "/shops/{shopId}/invoices/{invoiceId}": {
+      "schema": { "$ref": "#/entities/Invoice" },
+      "description": "Shared invoices and split payment records."
+    },
+    "/shops/{shopId}/payments/{paymentId}": {
+      "schema": { "$ref": "#/entities/PaymentRecord" },
+      "description": "Immutable payment transactions."
+    },
+    "/shops/{shopId}/udari_ledger/{entryId}": {
+      "schema": { "$ref": "#/entities/UdariEntry" },
+      "description": "Append-only Udari credit and repayment ledger."
+    },
+    "/shops/{shopId}/stock_adjustments/{adjustmentId}": {
+      "schema": { "$ref": "#/entities/StockAdjustment" },
+      "description": "Inventory purchase and correction history."
+    },
+    "/shops/{shopId}/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLogEntry" },
+      "description": "Owner-only audit trail."
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Shree Sai POS",
+  "description": "Mobile-first retail POS, weight and piece billing, Udari ledger, A4 PDF invoices, and multi-device sync for Shree Sai Steels and Gifts.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

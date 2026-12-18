@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <cache-path name="shared_invoices" path="invoices/" />
+    <cache-path name="shared_reports" path="reports/" />
+    <cache-path name="shared_backups" path="backups/" />
+    <files-path name="app_images" path="images/" />
+    <files-path name="saved_invoices" path="invoices/" />
+</paths>

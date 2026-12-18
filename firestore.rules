@@ -1,0 +1,508 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isBoundedString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isNonNegNumber(val) {
+      return (val is int || val is float) && val >= 0;
+    }
+
+    function isMemberList(listVal) {
+      return listVal is list &&
+             listVal.size() >= 1 &&
+             listVal.size() <= 10 &&
+             listVal[0] is string;
+    }
+
+    function isMemberOfDoc(data) {
+      return isSignedIn() && request.auth.uid in data.memberUids;
+    }
+
+    function isOwnerOfShopDoc(data) {
+      return isSignedIn() && data.ownerUid == request.auth.uid;
+    }
+
+    function isShopOwner(shopId) {
+      return isSignedIn() &&
+             exists(/databases/$(database)/documents/shops/$(shopId)) &&
+             get(/databases/$(database)/documents/shops/$(shopId)).data.ownerUid == request.auth.uid;
+    }
+
+    function isShopMember(shopId) {
+      return isSignedIn() &&
+             exists(/databases/$(database)/documents/shops/$(shopId)) &&
+             request.auth.uid in get(/databases/$(database)/documents/shops/$(shopId)).data.memberUids;
+    }
+
+    function isValidUserProfile(data) {
+      return isBoundedString(data.userId, 1, 128) &&
+             (!('email' in data) || isBoundedString(data.email, 0, 200)) &&
+             isBoundedString(data.displayName, 1, 100) &&
+             (!('activeShopId' in data) || isBoundedString(data.activeShopId, 0, 128)) &&
+             data.role in ['OWNER', 'STAFF'] &&
+             data.deviceCode in ['D1', 'D2', 'D3'] &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidShopInvite(data) {
+      return isBoundedString(data.joinCode, 4, 16) &&
+             isBoundedString(data.shopId, 1, 128) &&
+             isBoundedString(data.ownerUid, 1, 128) &&
+             data.active is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidShopWorkspace(data) {
+      return isBoundedString(data.name, 1, 120) &&
+             isBoundedString(data.ownerUid, 1, 128) &&
+             isBoundedString(data.joinCode, 4, 16) &&
+             isMemberList(data.memberUids) &&
+             data.ownerUid in data.memberUids &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidShopSettings(data, shopId) {
+      return data.shopId == shopId &&
+             isBoundedString(data.ownerUid, 1, 128) &&
+             isMemberList(data.memberUids) &&
+             isBoundedString(data.shopNameEn, 1, 120) &&
+             isBoundedString(data.shopNameKn, 1, 120) &&
+             isBoundedString(data.address, 1, 250) &&
+             isBoundedString(data.contacts, 1, 100) &&
+             isBoundedString(data.gstin, 0, 30) &&
+             data.defaultGstEnabled is bool &&
+             data.includeKannadaOnInvoice is bool &&
+             data.weightPrecision is int && data.weightPrecision >= 0 && data.weightPrecision <= 4 &&
+             data.roundingMode in ['NEAREST_RUPEE', 'TWO_DECIMALS', 'ROUND_UP'] &&
+             (!('ownerUpiId' in data) || isBoundedString(data.ownerUpiId, 0, 120)) &&
+             (!('ownerUpiName' in data) || isBoundedString(data.ownerUpiName, 0, 120)) &&
+             (!('shopQrLabel' in data) || isBoundedString(data.shopQrLabel, 0, 120)) &&
+             (!('pinHash' in data) || isBoundedString(data.pinHash, 0, 128)) &&
+             (!('pinSalt' in data) || isBoundedString(data.pinSalt, 0, 64)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidCategory(data, shopId) {
+      return data.shopId == shopId &&
+             isBoundedString(data.ownerUid, 1, 128) &&
+             isMemberList(data.memberUids) &&
+             isBoundedString(data.name, 1, 80) &&
+             data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 10000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidSubcategory(data, shopId) {
+      return data.shopId == shopId &&
+             isBoundedString(data.ownerUid, 1, 128) &&
+             isMemberList(data.memberUids) &&
+             isBoundedString(data.categoryId, 1, 128) &&
+             isBoundedString(data.name, 1, 80) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidProduct(data, shopId) {
+      return data.shopId == shopId &&
+             isBoundedString(data.ownerUid, 1, 128) &&
+             isMemberList(data.memberUids) &&
+             isBoundedString(data.name, 1, 120) &&
+             (!('kannadaName' in data) || isBoundedString(data.kannadaName, 0, 120)) &&
+             isBoundedString(data.categoryId, 1, 128) &&
+             isBoundedString(data.categoryName, 1, 80) &&
+             (!('subcategoryId' in data) || isBoundedString(data.subcategoryId, 0, 128)) &&
+             (!('subcategoryName' in data) || isBoundedString(data.subcategoryName, 0, 80)) &&
+             isBoundedString(data.unit, 1, 24) &&
+             isNonNegNumber(data.retailRate) &&
+             isNonNegNumber(data.wholesaleRate) &&
+             isNonNegNumber(data.regularRate) &&
+             isNonNegNumber(data.specialRate) &&
+             (!('purchaseCost' in data) || isNonNegNumber(data.purchaseCost)) &&
+             (!('hsnCode' in data) || isBoundedString(data.hsnCode, 0, 24)) &&
+             isNonNegNumber(data.gstRate) && data.gstRate <= 100 &&
+             (!('barcode' in data) || isBoundedString(data.barcode, 0, 64)) &&
+             data.trackStock is bool &&
+             (data.currentStock is int || data.currentStock is float) &&
+             isNonNegNumber(data.purchasedStock) &&
+             isNonNegNumber(data.soldStock) &&
+             isNonNegNumber(data.lowStockThreshold) &&
+             data.active is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidCustomer(data, shopId) {
+      return data.shopId == shopId &&
+             isBoundedString(data.ownerUid, 1, 128) &&
+             isMemberList(data.memberUids) &&
+             isBoundedString(data.name, 1, 120) &&
+             (!('mobile' in data) || isBoundedString(data.mobile, 0, 20)) &&
+             (!('address' in data) || isBoundedString(data.address, 0, 250)) &&
+             data.priceTier in ['RETAIL', 'WHOLESALE', 'REGULAR', 'SPECIAL'] &&
+             isNonNegNumber(data.totalPurchases) &&
+             isNonNegNumber(data.totalPaid) &&
+             isNonNegNumber(data.outstandingUdari) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidInvoice(data, shopId) {
+      return data.shopId == shopId &&
+             isBoundedString(data.ownerUid, 1, 128) &&
+             isMemberList(data.memberUids) &&
+             isBoundedString(data.invoiceNumber, 3, 64) &&
+             isBoundedString(data.idempotencyKey, 6, 128) &&
+             isBoundedString(data.deviceCode, 1, 8) &&
+             isBoundedString(data.createdByUid, 1, 128) &&
+             (!('createdByName' in data) || isBoundedString(data.createdByName, 0, 100)) &&
+             (!('customerId' in data) || isBoundedString(data.customerId, 0, 128)) &&
+             isBoundedString(data.customerName, 1, 120) &&
+             (!('customerMobile' in data) || isBoundedString(data.customerMobile, 0, 20)) &&
+             data.priceTier in ['RETAIL', 'WHOLESALE', 'REGULAR', 'SPECIAL'] &&
+             data.gstInvoice is bool &&
+             data.interstate is bool &&
+             data.taxInclusive is bool &&
+             data.draft is bool &&
+             isNonNegNumber(data.subtotal) &&
+             isNonNegNumber(data.itemDiscountsTotal) &&
+             isNonNegNumber(data.billDiscount) &&
+             isNonNegNumber(data.taxableValue) &&
+             isNonNegNumber(data.cgstTotal) &&
+             isNonNegNumber(data.sgstTotal) &&
+             isNonNegNumber(data.igstTotal) &&
+             isNonNegNumber(data.grandTotal) &&
+             isNonNegNumber(data.cashPaid) &&
+             isNonNegNumber(data.upiPaid) &&
+             isNonNegNumber(data.paidAmount) &&
+             isNonNegNumber(data.balanceAmount) &&
+             data.paymentMethod in ['CASH', 'UPI', 'CREDIT_UDARI', 'SPLIT', 'DRAFT'] &&
+             data.paymentStatus in ['PAID', 'PARTIALLY_PAID', 'CREDIT_UDARI', 'DRAFT', 'CANCELLED'] &&
+             data.upiConfirmed is bool &&
+             data.items is list && data.items.size() >= 1 && data.items.size() <= 100 &&
+             (!('cancelReason' in data) || isBoundedString(data.cancelReason, 0, 200)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidPaymentRecord(data, shopId) {
+      return data.shopId == shopId &&
+             isBoundedString(data.ownerUid, 1, 128) &&
+             isMemberList(data.memberUids) &&
+             isBoundedString(data.invoiceId, 1, 128) &&
+             isBoundedString(data.invoiceNumber, 1, 64) &&
+             (!('customerId' in data) || isBoundedString(data.customerId, 0, 128)) &&
+             isBoundedString(data.customerName, 1, 120) &&
+             data.method in ['CASH', 'UPI'] &&
+             (data.amount is int || data.amount is float) && data.amount > 0 &&
+             data.upiConfirmed is bool &&
+             isBoundedString(data.collectedByUid, 1, 128) &&
+             (!('note' in data) || isBoundedString(data.note, 0, 200)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidUdariEntry(data, shopId) {
+      return data.shopId == shopId &&
+             isBoundedString(data.ownerUid, 1, 128) &&
+             isMemberList(data.memberUids) &&
+             isBoundedString(data.customerId, 1, 128) &&
+             isBoundedString(data.customerName, 1, 120) &&
+             (!('invoiceId' in data) || isBoundedString(data.invoiceId, 0, 128)) &&
+             (!('invoiceNumber' in data) || isBoundedString(data.invoiceNumber, 0, 64)) &&
+             data.entryType in ['CREDIT_DEBIT', 'REPAYMENT', 'REVERSAL'] &&
+             (data.amount is int || data.amount is float) && data.amount > 0 &&
+             (!('method' in data) || isBoundedString(data.method, 0, 32)) &&
+             (!('note' in data) || isBoundedString(data.note, 0, 200)) &&
+             isBoundedString(data.recordedByUid, 1, 128) &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidStockAdjustment(data, shopId) {
+      return data.shopId == shopId &&
+             isBoundedString(data.ownerUid, 1, 128) &&
+             isMemberList(data.memberUids) &&
+             isBoundedString(data.productId, 1, 128) &&
+             isBoundedString(data.productName, 1, 120) &&
+             data.adjustmentType in ['OPENING', 'PURCHASE', 'CORRECTION'] &&
+             (data.delta is int || data.delta is float) &&
+             isBoundedString(data.reason, 1, 200) &&
+             isBoundedString(data.recordedByUid, 1, 128) &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidAuditLog(data, shopId) {
+      return data.shopId == shopId &&
+             isBoundedString(data.ownerUid, 1, 128) &&
+             isMemberList(data.memberUids) &&
+             isBoundedString(data.action, 1, 80) &&
+             isBoundedString(data.details, 1, 500) &&
+             isBoundedString(data.actorUid, 1, 128) &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    // 1. User Profiles
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow list: if isSignedIn() && request.auth.uid == userId;
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll(['userId', 'displayName', 'role', 'deviceCode', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'email', 'displayName', 'activeShopId', 'role', 'deviceCode', 'createdAt', 'updatedAt']) &&
+                       isValidUserProfile(incoming());
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'activeShopId', 'role', 'deviceCode', 'updatedAt']);
+      allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    // 2. Shop Invite lookup (by exact joinCode only; list blocked)
+    match /shop_invites/{inviteId} {
+      allow get: if isSignedIn() && isValidId(inviteId) && existing().active == true;
+      allow list: if false;
+      allow create: if isSignedIn() &&
+                       isValidId(inviteId) &&
+                       incoming().ownerUid == request.auth.uid &&
+                       incoming().joinCode == inviteId &&
+                       incoming().keys().hasAll(['joinCode', 'shopId', 'ownerUid', 'active', 'createdAt']) &&
+                       incoming().keys().hasOnly(['joinCode', 'shopId', 'ownerUid', 'active', 'createdAt']) &&
+                       isValidShopInvite(incoming());
+      allow update: if isSignedIn() &&
+                       isValidId(inviteId) &&
+                       existing().ownerUid == request.auth.uid &&
+                       incoming().ownerUid == existing().ownerUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidShopInvite(incoming());
+      allow delete: if isSignedIn() && isValidId(inviteId) && existing().ownerUid == request.auth.uid;
+    }
+
+    // 3. Shop Workspaces
+    match /shops/{shopId} {
+      allow get: if isSignedIn() && isValidId(shopId) && isMemberOfDoc(existing());
+      allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+      allow create: if isSignedIn() &&
+                       isValidId(shopId) &&
+                       incoming().ownerUid == request.auth.uid &&
+                       incoming().keys().hasAll(['name', 'ownerUid', 'joinCode', 'memberUids', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['name', 'ownerUid', 'joinCode', 'memberUids', 'createdAt', 'updatedAt']) &&
+                       isValidShopWorkspace(incoming());
+      allow update: if isSignedIn() &&
+                       isValidId(shopId) &&
+                       isValidShopWorkspace(incoming()) &&
+                       incoming().ownerUid == existing().ownerUid &&
+                       incoming().createdAt == existing().createdAt && (
+                         (isOwnerOfShopDoc(existing()) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'joinCode', 'memberUids', 'updatedAt'])) ||
+                         (incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt']) &&
+                           incoming().memberUids.hasAll(existing().memberUids) &&
+                           incoming().memberUids.size() == existing().memberUids.size() + 1 &&
+                           request.auth.uid in incoming().memberUids)
+                       );
+      allow delete: if isSignedIn() && isValidId(shopId) && isOwnerOfShopDoc(existing());
+
+      // 3a. Settings (Owner-only writes)
+      match /settings/{settingId} {
+        allow get: if isSignedIn() && isValidId(settingId) && isMemberOfDoc(existing());
+        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+        allow create: if isSignedIn() &&
+                         isValidId(settingId) &&
+                         isShopOwner(shopId) &&
+                         incoming().ownerUid == request.auth.uid &&
+                         isValidShopSettings(incoming(), shopId);
+        allow update: if isSignedIn() &&
+                         isValidId(settingId) &&
+                         isShopOwner(shopId) &&
+                         incoming().ownerUid == existing().ownerUid &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidShopSettings(incoming(), shopId);
+        allow delete: if false;
+      }
+
+      // 3b. Categories (Owner-only writes)
+      match /categories/{categoryId} {
+        allow get: if isSignedIn() && isValidId(categoryId) && isMemberOfDoc(existing());
+        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+        allow create: if isSignedIn() &&
+                         isValidId(categoryId) &&
+                         isShopOwner(shopId) &&
+                         incoming().ownerUid == request.auth.uid &&
+                         isValidCategory(incoming(), shopId);
+        allow update: if isSignedIn() &&
+                         isValidId(categoryId) &&
+                         isShopOwner(shopId) &&
+                         incoming().ownerUid == existing().ownerUid &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidCategory(incoming(), shopId);
+        allow delete: if isSignedIn() && isValidId(categoryId) && isShopOwner(shopId);
+      }
+
+      // 3c. Subcategories (Owner-only writes)
+      match /subcategories/{subcategoryId} {
+        allow get: if isSignedIn() && isValidId(subcategoryId) && isMemberOfDoc(existing());
+        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+        allow create: if isSignedIn() &&
+                         isValidId(subcategoryId) &&
+                         isShopOwner(shopId) &&
+                         incoming().ownerUid == request.auth.uid &&
+                         isValidSubcategory(incoming(), shopId);
+        allow update: if isSignedIn() &&
+                         isValidId(subcategoryId) &&
+                         isShopOwner(shopId) &&
+                         incoming().ownerUid == existing().ownerUid &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidSubcategory(incoming(), shopId);
+        allow delete: if isSignedIn() && isValidId(subcategoryId) && isShopOwner(shopId);
+      }
+
+      // 3d. Products (Owner controls rates/cost/catalogue; Staff can only update stock counts during billing)
+      match /products/{productId} {
+        allow get: if isSignedIn() && isValidId(productId) && isMemberOfDoc(existing());
+        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+        allow create: if isSignedIn() &&
+                         isValidId(productId) &&
+                         isShopOwner(shopId) &&
+                         incoming().ownerUid == request.auth.uid &&
+                         isValidProduct(incoming(), shopId);
+        allow update: if isSignedIn() &&
+                         isValidId(productId) &&
+                         isValidProduct(incoming(), shopId) &&
+                         incoming().ownerUid == existing().ownerUid &&
+                         incoming().createdAt == existing().createdAt && (
+                           isShopOwner(shopId) ||
+                           (isShopMember(shopId) &&
+                             incoming().diff(existing()).affectedKeys().hasOnly(['currentStock', 'soldStock', 'updatedAt']))
+                         );
+        allow delete: if isSignedIn() && isValidId(productId) && isShopOwner(shopId);
+      }
+
+      // 3e. Customers (Staff can add and update balances/contact, cannot alter priceTier)
+      match /customers/{customerId} {
+        allow get: if isSignedIn() && isValidId(customerId) && isMemberOfDoc(existing());
+        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+        allow create: if isSignedIn() &&
+                         isValidId(customerId) &&
+                         isShopMember(shopId) &&
+                         isValidCustomer(incoming(), shopId) &&
+                         (isShopOwner(shopId) || incoming().priceTier == 'RETAIL');
+        allow update: if isSignedIn() &&
+                         isValidId(customerId) &&
+                         isValidCustomer(incoming(), shopId) &&
+                         incoming().ownerUid == existing().ownerUid &&
+                         incoming().createdAt == existing().createdAt && (
+                           isShopOwner(shopId) ||
+                           (isShopMember(shopId) &&
+                             incoming().priceTier == existing().priceTier &&
+                             incoming().diff(existing()).affectedKeys().hasOnly(['name', 'mobile', 'address', 'totalPurchases', 'totalPaid', 'outstandingUdari', 'updatedAt']))
+                         );
+        allow delete: if isSignedIn() && isValidId(customerId) && isShopOwner(shopId);
+      }
+
+      // 3f. Invoices (Staff can create non-cancelled & record repayments; only Owner can cancel or overwrite; delete forbidden)
+      match /invoices/{invoiceId} {
+        allow get: if isSignedIn() && isValidId(invoiceId) && isMemberOfDoc(existing());
+        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+        allow create: if isSignedIn() &&
+                         isValidId(invoiceId) &&
+                         isShopMember(shopId) &&
+                         incoming().createdByUid == request.auth.uid &&
+                         incoming().paymentStatus != 'CANCELLED' &&
+                         isValidInvoice(incoming(), shopId);
+        allow update: if isSignedIn() &&
+                         isValidId(invoiceId) &&
+                         isValidInvoice(incoming(), shopId) &&
+                         incoming().ownerUid == existing().ownerUid &&
+                         incoming().createdAt == existing().createdAt &&
+                         existing().paymentStatus != 'CANCELLED' && (
+                           isShopOwner(shopId) ||
+                           (isShopMember(shopId) &&
+                             incoming().paymentStatus != 'CANCELLED' && (
+                               existing().draft == true ||
+                               (incoming().grandTotal == existing().grandTotal &&
+                                 incoming().diff(existing()).affectedKeys().hasOnly(['cashPaid', 'upiPaid', 'paidAmount', 'balanceAmount', 'paymentMethod', 'paymentStatus', 'upiConfirmed', 'draft', 'customerId', 'customerName', 'customerMobile', 'updatedAt']))
+                             ))
+                         );
+        allow delete: if false;
+      }
+
+      // 3g. Payments (Append-only)
+      match /payments/{paymentId} {
+        allow get: if isSignedIn() && isValidId(paymentId) && isMemberOfDoc(existing());
+        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+        allow create: if isSignedIn() &&
+                         isValidId(paymentId) &&
+                         isShopMember(shopId) &&
+                         incoming().collectedByUid == request.auth.uid &&
+                         isValidPaymentRecord(incoming(), shopId);
+        allow update, delete: if false;
+      }
+
+      // 3h. Udari Ledger (Append-only; Reversal restricted to Owner)
+      match /udari_ledger/{entryId} {
+        allow get: if isSignedIn() && isValidId(entryId) && isMemberOfDoc(existing());
+        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+        allow create: if isSignedIn() &&
+                         isValidId(entryId) &&
+                         isShopMember(shopId) &&
+                         incoming().recordedByUid == request.auth.uid &&
+                         isValidUdariEntry(incoming(), shopId) &&
+                         (incoming().entryType != 'REVERSAL' || isShopOwner(shopId));
+        allow update, delete: if false;
+      }
+
+      // 3i. Stock Adjustments (Owner-only append-only)
+      match /stock_adjustments/{adjustmentId} {
+        allow get: if isSignedIn() && isValidId(adjustmentId) && isMemberOfDoc(existing());
+        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+        allow create: if isSignedIn() &&
+                         isValidId(adjustmentId) &&
+                         isShopOwner(shopId) &&
+                         incoming().recordedByUid == request.auth.uid &&
+                         isValidStockAdjustment(incoming(), shopId);
+        allow update, delete: if false;
+      }
+
+      // 3j. Audit Logs (Owner-only reads; append-only)
+      match /audit_logs/{logId} {
+        allow get: if isSignedIn() && isValidId(logId) && isOwnerOfShopDoc(existing());
+        allow list: if isSignedIn() && existing().ownerUid == request.auth.uid;
+        allow create: if isSignedIn() &&
+                         isValidId(logId) &&
+                         isShopMember(shopId) &&
+                         incoming().actorUid == request.auth.uid &&
+                         isValidAuditLog(incoming(), shopId);
+        allow update, delete: if false;
+      }
+    }
+  }
+}

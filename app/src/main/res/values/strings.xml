@@ -1,0 +1,14 @@
+<resources>
+    <string name="app_name">Shree Sai POS</string>
+    <string name="shop_name_en">Shree Sai Steels and Gifts</string>
+    <string name="shop_name_kn">ಶ್ರೀ ಸಾಯಿ ಸ್ಟೀಲ್ಸ್ ಅಂಡ್ ಗಿಫ್ಟ್ಸ್</string>
+    <string name="shop_address">C.P. Bazar, Barkur Chowk, Sirsi (U.K.), Karnataka - 581401</string>
+    <string name="shop_contacts">9980018763, 9591983924</string>
+    <string name="shop_gstin_default">29BHRPG6281N1ZF</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_new_bill">New Bill</string>
+    <string name="nav_products">Products</string>
+    <string name="nav_customers">Customers</string>
+    <string name="nav_more">More</string>
+    <string name="sign_in_google">Sign in with Google</string>
+</resources>
