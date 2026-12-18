@@ -28,6 +28,7 @@ import com.example.model.*
 import com.example.ui.BillingCartState
 import com.example.ui.components.BarcodeScannerDialog
 import com.example.ui.theme.*
+import kotlinx.coroutines.flow.SharedFlow
 
 @Composable
 fun BillingScreen(
@@ -37,26 +38,31 @@ fun BillingScreen(
     frequentProducts: List<Product>,
     customers: List<Customer>,
     settings: ShopSettings,
+    isOwner: Boolean,
     shopQrUri: String,
     resolvedUpiInfo: Pair<String, String>,
     cart: BillingCartState,
     calculation: BillCalculationSummary,
-    onAddOrUpdateItem: (Product, Double, Double, String, String, List<Double>, Double) -> Unit,
+    scannedBarcodeEvent: SharedFlow<String>,
+    onAddOrUpdateItem: (Product, Double, Long, ProductVariant?, List<Double>, Double, String) -> Unit,
     onRemoveItem: (String) -> Unit,
     onSelectCustomer: (Customer?) -> Unit,
     onSetTier: (PriceTier) -> Unit,
-    onSetWalkIn: (String, String) -> Unit,
+    onCustomerNameChange: (String) -> Unit,
+    onCustomerMobileChange: (String) -> Unit,
+    onCustomerGstinChange: (String) -> Unit,
     onSetTaxConfig: (Boolean, Boolean, Boolean) -> Unit,
-    onSetBillDiscount: (Double) -> Unit,
-    onSetPaymentInputs: (PaymentMethod, Double?, Double?, Boolean?) -> Unit,
+    onSetBillDiscountPaise: (Long) -> Unit,
+    onSetPaymentInputs: (PaymentMethod, Long, Long, Boolean) -> Unit,
     onSaveCustomerQuick: (Customer) -> Unit,
-    onSaveInlineRate: (Product, String?, Double, (Product) -> Unit) -> Unit,
-    onQuickAddVariety: (Product, String, Double, Double, String, (Product, ProductVariant) -> Unit) -> Unit,
+    onSaveInlineRate: (Product, ProductVariant?, Long, (Product, ProductVariant?) -> Unit) -> Unit,
+    onQuickAddVariety: (Product, String, Long, Long, String, (Product, ProductVariant) -> Unit) -> Unit,
     onQuickAddNewProduct: (Product, (Product) -> Unit) -> Unit,
     onExtractAndSaveUpi: (String, String) -> Unit,
-    onFinalize: (Boolean) -> Unit,
+    onFinalize: (gstInvoice: Boolean, asDraft: Boolean) -> Unit,
     onClearCart: () -> Unit
 ) {
+    val s = LocalAppStrings.current
     var searchQuery by remember { mutableStateOf("") }
     var selectedCategoryId by remember { mutableStateOf<String?>(null) }
     var selectedSubcategoryId by remember { mutableStateOf<String?>(null) }
@@ -107,7 +113,14 @@ fun BillingScreen(
                 return
             }
         }
-        barcodeNotice = "No active product or variety found for barcode: $clean"
+        barcodeNotice = "No active item or variety found for barcode: $clean"
+    }
+
+    // Listen for Bluetooth / USB HID barcode scanner input forwarded from MainActivity
+    LaunchedEffect(scannedBarcodeEvent, products) {
+        scannedBarcodeEvent.collect { code ->
+            handleBarcodeMatch(code)
+        }
     }
 
     Column(
@@ -115,11 +128,7 @@ fun BillingScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        // Top Search, Scanner, Tier & Quick-Add Bar
-        Surface(
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 2.dp
-        ) {
+        Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 2.dp) {
             Column(
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -131,7 +140,7 @@ fun BillingScreen(
                     OutlinedTextField(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
-                        placeholder = { Text("Search item, grade, or scan barcode") },
+                        placeholder = { Text(s.searchProductHint) },
                         leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                         trailingIcon = {
                             if (searchQuery.isNotBlank()) {
@@ -143,17 +152,8 @@ fun BillingScreen(
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(onSearch = {
                             if (searchQuery.isNotBlank()) {
-                                val clean = searchQuery.trim()
-                                val matchPair = products.firstNotNullOfOrNull { p ->
-                                    if (!p.active) null
-                                    else p.findVariantByBarcode(clean)?.let { p to it.id }
-                                        ?: if (p.barcode.equals(clean, true)) p to "" else null
-                                }
-                                if (matchPair != null) {
-                                    preselectedVariantId = matchPair.second
-                                    activeEntryProduct = matchPair.first
-                                    searchQuery = ""
-                                }
+                                handleBarcodeMatch(searchQuery.trim())
+                                if (activeEntryProduct != null) searchQuery = ""
                             }
                         }),
                         singleLine = true,
@@ -163,11 +163,16 @@ fun BillingScreen(
                         onClick = { showBarcodeScanner = true },
                         modifier = Modifier.size(48.dp).testTag("billing_scan_button")
                     ) {
-                        Icon(Icons.Default.QrCodeScanner, contentDescription = "Scan barcode")
+                        Icon(Icons.Default.QrCodeScanner, contentDescription = s.scanBarcode)
                     }
                 }
 
-                // Tier, Tax & Quick-Add Variety Action Row
+                Text(
+                    s.scannerReadyHint,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -176,27 +181,35 @@ fun BillingScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                         AssistChip(
                             onClick = {
-                                val next = PriceTier.entries[(cart.activeTier.ordinal + 1) % PriceTier.entries.size]
+                                val next = PriceTier.entries[(cart.priceTier.ordinal + 1) % PriceTier.entries.size]
                                 onSetTier(next)
                             },
-                            label = { Text("Tier: ${cart.activeTier.label}") }
+                            label = { Text("Tier: ${cart.priceTier.label}") }
                         )
-                        FilterChip(
-                            selected = cart.gstInvoice,
-                            onClick = { onSetTaxConfig(!cart.gstInvoice, cart.interstate, cart.taxInclusive) },
-                            label = { Text(if (cart.gstInvoice) "GST ON" else "Non-GST") }
-                        )
+                        Surface(
+                            color = if (isOwner) SoftGoldContainer else MaterialTheme.colorScheme.surfaceVariant,
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(
+                                if (isOwner) s.ownerRole else s.staffRole,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                            )
+                        }
                     }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        FilledTonalButton(
-                            onClick = { showQuickAddDialog = true },
-                            contentPadding = PaddingValues(horizontal = 10.dp),
-                            modifier = Modifier.height(48.dp).testTag("quick_add_variety_button")
-                        ) {
-                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Quick Add")
+                        if (isOwner) {
+                            FilledTonalButton(
+                                onClick = { showQuickAddDialog = true },
+                                contentPadding = PaddingValues(horizontal = 10.dp),
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("quick_add_variety_button")
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(s.quickAddVariety)
+                            }
                         }
                         if (cart.items.isNotEmpty()) {
                             IconButton(onClick = { showCancelConfirm = true }) {
@@ -210,13 +223,12 @@ fun BillingScreen(
                     Text(barcodeNotice!!, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                 }
 
-                // Categories Row
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     item {
                         FilterChip(
                             selected = selectedCategoryId == null,
                             onClick = { selectedCategoryId = null; selectedSubcategoryId = null },
-                            label = { Text("All") }
+                            label = { Text(s.allCategories) }
                         )
                     }
                     items(categories, key = { it.id }) { cat ->
@@ -245,7 +257,6 @@ fun BillingScreen(
                     }
                 }
 
-                // Frequent Items Quick-Pick Strip
                 if (searchQuery.isBlank() && selectedCategoryId == null && frequentProducts.isNotEmpty()) {
                     LazyRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -253,7 +264,7 @@ fun BillingScreen(
                     ) {
                         item {
                             Text(
-                                "Frequent:",
+                                "${s.frequentItems}:",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = SaffronDeep,
                                 fontWeight = FontWeight.Bold
@@ -277,7 +288,6 @@ fun BillingScreen(
             }
         }
 
-        // Product List
         LazyColumn(
             modifier = Modifier.weight(1f),
             contentPadding = PaddingValues(12.dp),
@@ -296,18 +306,15 @@ fun BillingScreen(
                         ) {
                             Icon(Icons.Default.Inventory, contentDescription = null, modifier = Modifier.size(40.dp), tint = SaffronPrimary)
                             Text("No matching items found", style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                "Quick-add a new item or grade variety directly at the counter.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Button(
-                                onClick = { showQuickAddDialog = true },
-                                modifier = Modifier.height(48.dp)
-                            ) {
-                                Icon(Icons.Default.Add, contentDescription = null)
-                                Spacer(Modifier.width(6.dp))
-                                Text("Quick Add Item / Variety")
+                            if (isOwner) {
+                                Button(
+                                    onClick = { showQuickAddDialog = true },
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) {
+                                    Icon(Icons.Default.Add, contentDescription = null)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Quick Add Item / Variety")
+                                }
                             }
                         }
                     }
@@ -315,8 +322,8 @@ fun BillingScreen(
             } else {
                 items(activeProducts, key = { it.id }) { product ->
                     val activeVars = product.effectiveVarieties()
-                    val minRate = product.minActiveRate(cart.activeTier)
-                    val maxRate = product.maxActiveRate(cart.activeTier)
+                    val minRate = product.minActiveRatePaise(cart.priceTier)
+                    val maxRate = product.maxActiveRatePaise(cart.priceTier)
                     val rateLabel = if (activeVars.isNotEmpty() && minRate != maxRate) {
                         "${BillingCalculator.formatInr(minRate)}–${BillingCalculator.formatInr(maxRate)}/${product.unit}"
                     } else {
@@ -344,15 +351,22 @@ fun BillingScreen(
                                 ) {
                                     Text(product.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                                     if (activeVars.isNotEmpty()) {
-                                        Surface(
-                                            color = SaffronContainer,
-                                            shape = RoundedCornerShape(6.dp)
-                                        ) {
+                                        Surface(color = SaffronContainer, shape = RoundedCornerShape(6.dp)) {
                                             Text(
                                                 "${activeVars.size} ${if (activeVars.size == 1) "variety" else "varieties"}",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = SaffronDeep,
                                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                    if (product.warrantyMonths > 0) {
+                                        Surface(color = EmeraldPaidContainer, shape = RoundedCornerShape(6.dp)) {
+                                            Text(
+                                                "${product.warrantyMonths}m W",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = EmeraldPaid,
+                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
                                             )
                                         }
                                     }
@@ -365,7 +379,7 @@ fun BillingScreen(
                                     )
                                 }
                                 Text(
-                                    "${product.categoryName}${if (product.subcategoryName.isNotBlank()) " • ${product.subcategoryName}" else ""}",
+                                    "${product.categoryName}${if (product.gstRate > 0) " • GST ${product.gstRate}%" else ""}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -390,10 +404,7 @@ fun BillingScreen(
                                 )
                                 if (matchingCartLines.isNotEmpty()) {
                                     val totalQty = matchingCartLines.sumOf { it.quantity }
-                                    Surface(
-                                        color = SoftGoldContainer,
-                                        shape = RoundedCornerShape(6.dp)
-                                    ) {
+                                    Surface(color = SoftGoldContainer, shape = RoundedCornerShape(6.dp)) {
                                         Text(
                                             if (matchingCartLines.size > 1) "${matchingCartLines.size} lines (${BillingCalculator.formatQuantity(totalQty, product.unit, settings.weightPrecision)})"
                                             else "In Cart: ${BillingCalculator.formatQuantity(totalQty, product.unit, settings.weightPrecision)}",
@@ -416,13 +427,8 @@ fun BillingScreen(
             }
         }
 
-        // Bottom Cart Summary Bar (Bright Saffron + Warm Gold CTA)
         if (cart.items.isNotEmpty()) {
-            Surface(
-                color = SaffronPrimary,
-                tonalElevation = 6.dp,
-                modifier = Modifier.fillMaxWidth()
-            ) {
+            Surface(color = SaffronPrimary, tonalElevation = 6.dp, modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -432,12 +438,12 @@ fun BillingScreen(
                 ) {
                     Column {
                         Text(
-                            "${cart.items.size} item(s) • ${if (cart.gstInvoice) "GST" else "Non-GST"}",
+                            "${cart.items.size} item(s) • ${s.cartTitle}",
                             style = MaterialTheme.typography.labelMedium,
                             color = Color.White.copy(alpha = 0.9f)
                         )
                         Text(
-                            BillingCalculator.formatInr(calculation.grandTotal),
+                            BillingCalculator.formatInr(calculation.grandTotalPaise),
                             style = MaterialTheme.typography.titleLarge,
                             color = Color.White,
                             fontWeight = FontWeight.Bold
@@ -451,9 +457,9 @@ fun BillingScreen(
                             contentColor = EspressoInk
                         ),
                         shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.height(48.dp).testTag("open_checkout_button")
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("open_checkout_button")
                     ) {
-                        Text("Cart & Pay", fontWeight = FontWeight.Bold)
+                        Text(s.checkoutButton, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.width(6.dp))
                         Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null)
                     }
@@ -462,19 +468,20 @@ fun BillingScreen(
         }
     }
 
-    // Variety Selector & Scale Entry Dialog
     activeEntryProduct?.let { prod ->
         VarietyAndScaleEntryDialog(
             initialProduct = prod,
             allProducts = products,
             preselectedVariantId = preselectedVariantId,
-            activeTier = cart.activeTier,
+            activeTier = cart.priceTier,
             precision = settings.weightPrecision,
+            isOwner = isOwner,
+            maxStaffDiscountPercent = settings.maxStaffDiscountPercent,
             existingCartItems = cart.items,
             onSaveInlineRate = onSaveInlineRate,
             onQuickAddVariety = onQuickAddVariety,
-            onConfirm = { updatedProd, qty, disc, varId, varName, weights, tareKg ->
-                onAddOrUpdateItem(updatedProd, qty, disc, varId, varName, weights, tareKg)
+            onConfirm = { updatedProd, qty, discPaise, variant, weights, tareKg, serial ->
+                onAddOrUpdateItem(updatedProd, qty, discPaise, variant, weights, tareKg, serial)
                 activeEntryProduct = null
                 preselectedVariantId = ""
             },
@@ -485,12 +492,12 @@ fun BillingScreen(
         )
     }
 
-    if (showQuickAddDialog) {
+    if (showQuickAddDialog && isOwner) {
         QuickAddVarietyDialog(
             products = products,
             categories = categories,
-            onAddVarietyToExisting = { target, vName, retail, wholesale, bCode, _ ->
-                onQuickAddVariety(target, vName, retail, wholesale, bCode) { savedProd, createdVar ->
+            onAddVarietyToExisting = { target, vName, retailPaise, wholesalePaise, bCode, _ ->
+                onQuickAddVariety(target, vName, retailPaise, wholesalePaise, bCode) { savedProd, createdVar ->
                     showQuickAddDialog = false
                     preselectedVariantId = createdVar.id
                     activeEntryProduct = savedProd
@@ -523,6 +530,7 @@ fun BillingScreen(
             calculation = calculation,
             customers = customers,
             settings = settings,
+            isOwner = isOwner,
             shopQrUri = shopQrUri,
             resolvedUpiInfo = resolvedUpiInfo,
             onEditCartItem = { item ->
@@ -532,19 +540,25 @@ fun BillingScreen(
             },
             onRemoveCartItem = onRemoveItem,
             onSelectCustomer = onSelectCustomer,
-            onSetWalkIn = onSetWalkIn,
+            onCustomerNameChange = onCustomerNameChange,
+            onCustomerMobileChange = onCustomerMobileChange,
+            onCustomerGstinChange = onCustomerGstinChange,
             onSetTaxConfig = onSetTaxConfig,
-            onSetBillDiscount = onSetBillDiscount,
+            onSetBillDiscountPaise = onSetBillDiscountPaise,
             onSetPaymentInputs = onSetPaymentInputs,
             onSaveCustomerQuick = onSaveCustomerQuick,
             onExtractAndSaveUpi = onExtractAndSaveUpi,
             onSaveDraft = {
                 showCheckoutSheet = false
-                onFinalize(true)
+                onFinalize(cart.gstEnabled, true)
             },
-            onFinalize = {
+            onSaveNormalBill = {
                 showCheckoutSheet = false
-                onFinalize(false)
+                onFinalize(false, false)
+            },
+            onSaveGstBill = {
+                showCheckoutSheet = false
+                onFinalize(true, false)
             },
             onDismiss = { showCheckoutSheet = false }
         )
@@ -553,18 +567,15 @@ fun BillingScreen(
     if (showCancelConfirm) {
         AlertDialog(
             onDismissRequest = { showCancelConfirm = false },
-            title = { Text("Cancel Current Bill?") },
-            text = { Text("This will clear all items from the current cart.") },
+            title = { Text("Clear Current Bill?") },
+            text = { Text("This will remove all items from the current cart.") },
             confirmButton = {
-                TextButton(onClick = {
-                    showCancelConfirm = false
-                    onClearCart()
-                }) {
+                TextButton(onClick = { showCancelConfirm = false; onClearCart() }) {
                     Text("Clear Cart", color = MaterialTheme.colorScheme.error)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showCancelConfirm = false }) { Text("Keep Editing") }
+                TextButton(onClick = { showCancelConfirm = false }) { Text(s.cancelButton) }
             }
         )
     }

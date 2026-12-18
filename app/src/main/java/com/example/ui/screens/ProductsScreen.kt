@@ -223,7 +223,7 @@ fun ProductsScreen(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                "Staff Access: You can add items/varieties & update per-kg rates. Categories, stock adjustments & settings are Owner-only.",
+                                "Staff Access: View-only catalogue & stock. Only the Owner can add items, change rates, or adjust stock.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = OnSoftGoldContainer,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
@@ -270,7 +270,7 @@ fun ProductsScreen(
                         Card(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable {
+                                .clickable(enabled = isOwner) {
                                     isCreatingProduct = false
                                     editingProduct = prod
                                 },
@@ -336,15 +336,16 @@ fun ProductsScreen(
                                     )
                                     val activeVars = prod.effectiveVarieties().filter { it.active }
                                     if (prod.varieties.isNotEmpty()) {
-                                        val minRate = prod.minActiveRate(PriceTier.RETAIL)
-                                        val maxRate = prod.maxActiveRate(PriceTier.RETAIL)
-                                        val rangeText = if (maxRate > minRate + 0.01) {
+                                        val minRate = prod.minActiveRatePaise(PriceTier.RETAIL)
+                                        val maxRate = prod.maxActiveRatePaise(PriceTier.RETAIL)
+                                        val rangeText = if (maxRate > minRate) {
                                             "${BillingCalculator.formatInr(minRate)}–${BillingCalculator.formatInr(maxRate)}"
                                         } else {
                                             BillingCalculator.formatInr(minRate)
                                         }
                                         Text(
-                                            "Varieties (${activeVars.size}): $rangeText/${prod.unit}",
+                                            "Varieties (${activeVars.size}): $rangeText/${prod.unit}" +
+                                                if (prod.warrantyMonths > 0) " • ${prod.warrantyMonths}m W" else "",
                                             style = MaterialTheme.typography.labelMedium,
                                             color = ShopMaroon
                                         )
@@ -357,8 +358,9 @@ fun ProductsScreen(
                                         )
                                     } else {
                                         Text(
-                                            "Retail: ${BillingCalculator.formatInr(prod.retailRate)}/${prod.unit}" +
-                                                (if (prod.wholesaleRate > 0) " • Whole: ${BillingCalculator.formatInr(prod.wholesaleRate)}" else ""),
+                                            "Retail: ${BillingCalculator.formatInr(prod.retailRatePaise)}/${prod.unit}" +
+                                                (if (prod.wholesaleRatePaise > 0L) " • Whole: ${BillingCalculator.formatInr(prod.wholesaleRatePaise)}" else "") +
+                                                (if (prod.warrantyMonths > 0) " • ${prod.warrantyMonths}m W" else ""),
                                             style = MaterialTheme.typography.labelMedium,
                                             color = ShopMaroon
                                         )
@@ -378,15 +380,15 @@ fun ProductsScreen(
                                         IconButton(onClick = { adjustingProduct = prod }) {
                                             Icon(Icons.Default.Exposure, contentDescription = "Adjust stock")
                                         }
-                                    }
-                                    IconButton(
-                                        onClick = {
-                                            isCreatingProduct = false
-                                            editingProduct = prod
-                                        },
-                                        modifier = Modifier.testTag("edit_product_${prod.id}")
-                                    ) {
-                                        Icon(Icons.Default.Edit, contentDescription = "Edit product & rates")
+                                        IconButton(
+                                            onClick = {
+                                                isCreatingProduct = false
+                                                editingProduct = prod
+                                            },
+                                            modifier = Modifier.testTag("edit_product_${prod.id}")
+                                        ) {
+                                            Icon(Icons.Default.Edit, contentDescription = "Edit product & rates")
+                                        }
                                     }
                                 }
                             }
@@ -396,24 +398,26 @@ fun ProductsScreen(
             }
         }
 
-        ExtendedFloatingActionButton(
-            onClick = {
-                isCreatingProduct = true
-                editingProduct = Product(
-                    categoryId = categories.firstOrNull()?.id.orEmpty(),
-                    categoryName = categories.firstOrNull()?.name.orEmpty(),
-                    unit = "kg"
-                )
-            },
-            icon = { Icon(Icons.Default.Add, contentDescription = null) },
-            text = { Text("Add Product") },
-            containerColor = ShopMaroon,
-            contentColor = MaterialTheme.colorScheme.onPrimary,
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(16.dp)
-                .testTag("add_product_fab")
-        )
+        if (isOwner) {
+            ExtendedFloatingActionButton(
+                onClick = {
+                    isCreatingProduct = true
+                    editingProduct = Product(
+                        categoryId = categories.firstOrNull()?.id.orEmpty(),
+                        categoryName = categories.firstOrNull()?.name.orEmpty(),
+                        unit = "kg"
+                    )
+                },
+                icon = { Icon(Icons.Default.Add, contentDescription = null) },
+                text = { Text("Add Product") },
+                containerColor = ShopMaroon,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(16.dp)
+                    .testTag("add_product_fab")
+            )
+        }
     }
 
     if (showCategoryManager && isOwner) {
@@ -709,13 +713,14 @@ private fun ProductEditorDialog(
     var selectedSubId by remember { mutableStateOf(initial.subcategoryId) }
     var unit by remember { mutableStateOf(initial.unit.ifBlank { "kg" }) }
     var customUnit by remember { mutableStateOf(if (initial.unit in listOf("kg", "g", "pcs", "box", "set", "litre")) "" else initial.unit) }
-    var retailRate by remember { mutableStateOf(if (initial.retailRate > 0) initial.retailRate.toString() else "") }
-    var wholesaleRate by remember { mutableStateOf(if (initial.wholesaleRate > 0) initial.wholesaleRate.toString() else "") }
-    var regularRate by remember { mutableStateOf(if (initial.regularRate > 0) initial.regularRate.toString() else "") }
-    var specialRate by remember { mutableStateOf(if (initial.specialRate > 0) initial.specialRate.toString() else "") }
-    var purchaseCost by remember { mutableStateOf(if (initial.purchaseCost > 0) initial.purchaseCost.toString() else "") }
+    var retailRate by remember { mutableStateOf(BillingCalculator.paiseToInputString(initial.retailRatePaise)) }
+    var wholesaleRate by remember { mutableStateOf(BillingCalculator.paiseToInputString(initial.wholesaleRatePaise)) }
+    var regularRate by remember { mutableStateOf(BillingCalculator.paiseToInputString(initial.regularRatePaise)) }
+    var specialRate by remember { mutableStateOf(BillingCalculator.paiseToInputString(initial.specialRatePaise)) }
+    var purchaseCost by remember { mutableStateOf(BillingCalculator.paiseToInputString(initial.purchaseCostPaise)) }
     var hsnCode by remember { mutableStateOf(initial.hsnCode) }
     var gstRate by remember { mutableStateOf(if (initial.gstRate > 0) initial.gstRate.toString() else "0") }
+    var warrantyMonths by remember { mutableStateOf(if (initial.warrantyMonths > 0) initial.warrantyMonths.toString() else "0") }
     var barcode by remember { mutableStateOf(initial.barcode) }
     var trackStock by remember { mutableStateOf(initial.trackStock) }
     var currentStock by remember { mutableStateOf(initial.currentStock.toString()) }
@@ -908,6 +913,17 @@ private fun ProductEditorDialog(
                         modifier = Modifier.weight(0.9f)
                     )
                     OutlinedTextField(
+                        value = warrantyMonths,
+                        onValueChange = { if (it.all(Char::isDigit)) warrantyMonths = it },
+                        label = { Text("Warranty (mo)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.weight(0.9f).testTag("product_warranty_input")
+                    )
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
                         value = barcode,
                         onValueChange = { barcode = it },
                         label = { Text("Barcode") },
@@ -973,11 +989,11 @@ private fun ProductEditorDialog(
                             isCreatingVariant = true
                             editingVariant = ProductVariant(
                                 id = "var_${System.currentTimeMillis()}",
-                                retailRate = retailRate.toDoubleOrNull() ?: 0.0,
-                                wholesaleRate = wholesaleRate.toDoubleOrNull() ?: 0.0,
-                                regularRate = regularRate.toDoubleOrNull() ?: 0.0,
-                                specialRate = specialRate.toDoubleOrNull() ?: 0.0,
-                                purchaseCost = purchaseCost.toDoubleOrNull() ?: 0.0
+                                retailRatePaise = BillingCalculator.rupeesTextToPaise(retailRate),
+                                wholesaleRatePaise = BillingCalculator.rupeesTextToPaise(wholesaleRate),
+                                regularRatePaise = BillingCalculator.rupeesTextToPaise(regularRate),
+                                specialRatePaise = BillingCalculator.rupeesTextToPaise(specialRate),
+                                purchaseCostPaise = BillingCalculator.rupeesTextToPaise(purchaseCost)
                             )
                         },
                         modifier = Modifier.height(48.dp).testTag("add_variety_in_editor_button")
@@ -1020,8 +1036,8 @@ private fun ProductEditorDialog(
                                             fontWeight = FontWeight.SemiBold
                                         )
                                         Text(
-                                            "Retail ${BillingCalculator.formatInr(variant.retailRate)}/$unit" +
-                                                (if (variant.wholesaleRate > 0) " • Whole ${BillingCalculator.formatInr(variant.wholesaleRate)}" else "") +
+                                            "Retail ${BillingCalculator.formatInr(variant.retailRatePaise)}/$unit" +
+                                                (if (variant.wholesaleRatePaise > 0L) " • Whole ${BillingCalculator.formatInr(variant.wholesaleRatePaise)}" else "") +
                                                 (if (variant.barcode.isNotBlank()) " • #${variant.barcode}" else ""),
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MutedBronze
@@ -1055,11 +1071,11 @@ private fun ProductEditorDialog(
                     Switch(checked = active, onCheckedChange = { active = it })
                 }
 
-                val parsedRetail = retailRate.toDoubleOrNull() ?: 0.0
-                val fallbackVarietyRate = varieties.firstOrNull { it.active && it.retailRate > 0.0 }?.retailRate
-                    ?: varieties.firstOrNull { it.retailRate > 0.0 }?.retailRate
-                    ?: 0.0
-                val effectiveRetail = if (parsedRetail > 0.0) parsedRetail else fallbackVarietyRate
+                val parsedRetailPaise = BillingCalculator.rupeesTextToPaise(retailRate)
+                val fallbackVarietyRatePaise = varieties.firstOrNull { it.active && it.retailRatePaise > 0L }?.retailRatePaise
+                    ?: varieties.firstOrNull { it.retailRatePaise > 0L }?.retailRatePaise
+                    ?: 0L
+                val effectiveRetailPaise = if (parsedRetailPaise > 0L) parsedRetailPaise else fallbackVarietyRatePaise
 
                 Button(
                     onClick = {
@@ -1075,13 +1091,14 @@ private fun ProductEditorDialog(
                             subcategoryId = subObj?.id.orEmpty(),
                             subcategoryName = subObj?.name.orEmpty(),
                             unit = resolvedUnit,
-                            retailRate = effectiveRetail,
-                            wholesaleRate = wholesaleRate.toDoubleOrNull() ?: 0.0,
-                            regularRate = regularRate.toDoubleOrNull() ?: 0.0,
-                            specialRate = specialRate.toDoubleOrNull() ?: 0.0,
-                            purchaseCost = purchaseCost.toDoubleOrNull() ?: 0.0,
+                            retailRatePaise = effectiveRetailPaise,
+                            wholesaleRatePaise = BillingCalculator.rupeesTextToPaise(wholesaleRate),
+                            regularRatePaise = BillingCalculator.rupeesTextToPaise(regularRate),
+                            specialRatePaise = BillingCalculator.rupeesTextToPaise(specialRate),
+                            purchaseCostPaise = BillingCalculator.rupeesTextToPaise(purchaseCost),
                             hsnCode = hsnCode.trim(),
-                            gstRate = gstRate.toDoubleOrNull() ?: 0.0,
+                            gstRate = gstRate.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0,
+                            warrantyMonths = warrantyMonths.toIntOrNull()?.coerceAtLeast(0) ?: 0,
                             barcode = barcode.trim(),
                             varieties = varieties,
                             trackStock = trackStock,
@@ -1092,7 +1109,7 @@ private fun ProductEditorDialog(
                         )
                         onSave(updated, pickedImageUri)
                     },
-                    enabled = name.isNotBlank() && effectiveRetail > 0.0,
+                    enabled = name.isNotBlank() && effectiveRetailPaise > 0L,
                     modifier = Modifier.fillMaxWidth().height(50.dp).testTag("save_product_button")
                 ) {
                     Icon(Icons.Default.Save, contentDescription = null)
@@ -1114,8 +1131,8 @@ private fun ProductEditorDialog(
                 } else {
                     varieties + savedVar
                 }
-                if (retailRate.isBlank() && savedVar.retailRate > 0.0) {
-                    retailRate = savedVar.retailRate.toString()
+                if (retailRate.isBlank() && savedVar.retailRatePaise > 0L) {
+                    retailRate = BillingCalculator.paiseToInputString(savedVar.retailRatePaise)
                 }
                 editingVariant = null
             },
@@ -1144,11 +1161,11 @@ private fun VariantEditorDialog(
     onDismiss: () -> Unit
 ) {
     var varName by remember(initial.id) { mutableStateOf(initial.name) }
-    var retail by remember(initial.id) { mutableStateOf(if (initial.retailRate > 0) initial.retailRate.toString() else "") }
-    var wholesale by remember(initial.id) { mutableStateOf(if (initial.wholesaleRate > 0) initial.wholesaleRate.toString() else "") }
-    var regular by remember(initial.id) { mutableStateOf(if (initial.regularRate > 0) initial.regularRate.toString() else "") }
-    var special by remember(initial.id) { mutableStateOf(if (initial.specialRate > 0) initial.specialRate.toString() else "") }
-    var cost by remember(initial.id) { mutableStateOf(if (initial.purchaseCost > 0) initial.purchaseCost.toString() else "") }
+    var retail by remember(initial.id) { mutableStateOf(BillingCalculator.paiseToInputString(initial.retailRatePaise)) }
+    var wholesale by remember(initial.id) { mutableStateOf(BillingCalculator.paiseToInputString(initial.wholesaleRatePaise)) }
+    var regular by remember(initial.id) { mutableStateOf(BillingCalculator.paiseToInputString(initial.regularRatePaise)) }
+    var special by remember(initial.id) { mutableStateOf(BillingCalculator.paiseToInputString(initial.specialRatePaise)) }
+    var cost by remember(initial.id) { mutableStateOf(BillingCalculator.paiseToInputString(initial.purchaseCostPaise)) }
     var barcode by remember(initial.id) { mutableStateOf(initial.barcode) }
     var active by remember(initial.id) { mutableStateOf(initial.active) }
     var showScanner by remember { mutableStateOf(false) }
@@ -1239,23 +1256,23 @@ private fun VariantEditorDialog(
             }
         },
         confirmButton = {
-            val r = retail.toDoubleOrNull() ?: 0.0
+            val rPaise = BillingCalculator.rupeesTextToPaise(retail)
             Button(
                 onClick = {
                     onSave(
                         initial.copy(
                             name = varName.trim(),
-                            retailRate = r,
-                            wholesaleRate = wholesale.toDoubleOrNull() ?: 0.0,
-                            regularRate = regular.toDoubleOrNull() ?: 0.0,
-                            specialRate = special.toDoubleOrNull() ?: 0.0,
-                            purchaseCost = cost.toDoubleOrNull() ?: 0.0,
+                            retailRatePaise = rPaise,
+                            wholesaleRatePaise = BillingCalculator.rupeesTextToPaise(wholesale),
+                            regularRatePaise = BillingCalculator.rupeesTextToPaise(regular),
+                            specialRatePaise = BillingCalculator.rupeesTextToPaise(special),
+                            purchaseCostPaise = BillingCalculator.rupeesTextToPaise(cost),
                             barcode = barcode.trim(),
                             active = active
                         )
                     )
                 },
-                enabled = varName.isNotBlank() && r > 0.0,
+                enabled = varName.isNotBlank() && rPaise > 0L,
                 modifier = Modifier.testTag("variant_editor_save_button")
             ) {
                 Text("Save Variety")
@@ -1330,7 +1347,7 @@ private fun StockAdjustmentDialog(
                         onConfirm(type, delta, reason.ifBlank { type.name })
                     }
                 },
-                enabled = delta != null && delta != 0.0
+                enabled = delta != null && delta != 0.0 && reason.trim().isNotBlank()
             ) { Text("Update Stock") }
         },
         dismissButton = {

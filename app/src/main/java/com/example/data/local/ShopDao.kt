@@ -76,6 +76,9 @@ interface ShopDao {
     @Query("SELECT * FROM customers WHERE id = :id LIMIT 1")
     suspend fun getCustomerById(id: String): LocalCustomerEntity?
 
+    @Query("SELECT * FROM customers WHERE shopId = :shopId AND mobile = :mobile LIMIT 1")
+    suspend fun getCustomerByMobile(shopId: String, mobile: String): LocalCustomerEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertCustomers(items: List<LocalCustomerEntity>)
 
@@ -105,6 +108,9 @@ interface ShopDao {
 
     @Query("SELECT * FROM payments WHERE shopId = :shopId")
     suspend fun getPaymentsSync(shopId: String): List<LocalPaymentEntity>
+
+    @Query("SELECT * FROM payments WHERE invoiceId = :invoiceId")
+    suspend fun getPaymentsForInvoice(invoiceId: String): List<LocalPaymentEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertPayments(items: List<LocalPaymentEntity>)
@@ -139,32 +145,41 @@ interface ShopDao {
     @Query("SELECT * FROM audit_logs WHERE shopId = :shopId ORDER BY createdAtMillis DESC")
     fun observeAuditLogs(shopId: String): Flow<List<LocalAuditLogEntity>>
 
+    @Query("SELECT * FROM audit_logs WHERE shopId = :shopId ORDER BY createdAtMillis DESC")
+    suspend fun getAuditLogsSync(shopId: String): List<LocalAuditLogEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAuditLogs(items: List<LocalAuditLogEntity>)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAuditLog(item: LocalAuditLogEntity)
 
-    @Query("SELECT * FROM pending_sync_outbox WHERE shopId = :shopId ORDER BY createdAtMillis ASC")
-    fun observeOutbox(shopId: String): Flow<List<PendingSyncEntity>>
+    @Query("DELETE FROM categories WHERE shopId = :shopId")
+    suspend fun deleteAllCategoriesForShop(shopId: String)
 
-    @Query("SELECT * FROM pending_sync_outbox WHERE shopId = :shopId ORDER BY createdAtMillis ASC")
-    suspend fun getPendingOutboxSync(shopId: String): List<PendingSyncEntity>
+    @Query("DELETE FROM subcategories WHERE shopId = :shopId")
+    suspend fun deleteAllSubcategoriesForShop(shopId: String)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun enqueueOutbox(entry: PendingSyncEntity)
+    @Query("DELETE FROM products WHERE shopId = :shopId")
+    suspend fun deleteAllProductsForShop(shopId: String)
 
-    @Query("DELETE FROM pending_sync_outbox WHERE id = :id")
-    suspend fun deleteOutboxById(id: String)
+    @Query("DELETE FROM customers WHERE shopId = :shopId")
+    suspend fun deleteAllCustomersForShop(shopId: String)
 
-    @Query("SELECT * FROM sync_conflicts WHERE shopId = :shopId AND resolved = 0 ORDER BY createdAtMillis DESC")
-    fun observeConflicts(shopId: String): Flow<List<SyncConflictEntity>>
+    @Query("DELETE FROM invoices WHERE shopId = :shopId")
+    suspend fun deleteAllInvoicesForShop(shopId: String)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsertConflict(conflict: SyncConflictEntity)
+    @Query("DELETE FROM payments WHERE shopId = :shopId")
+    suspend fun deleteAllPaymentsForShop(shopId: String)
 
-    @Query("UPDATE sync_conflicts SET resolved = 1 WHERE id = :id")
-    suspend fun markConflictResolved(id: String)
+    @Query("DELETE FROM udari_ledger WHERE shopId = :shopId")
+    suspend fun deleteAllUdariForShop(shopId: String)
+
+    @Query("DELETE FROM stock_adjustments WHERE shopId = :shopId")
+    suspend fun deleteAllStockAdjustmentsForShop(shopId: String)
+
+    @Query("DELETE FROM audit_logs WHERE shopId = :shopId")
+    suspend fun deleteAllAuditLogsForShop(shopId: String)
 
     @Transaction
     suspend fun saveFinalizedBillAtomic(
@@ -172,15 +187,13 @@ interface ShopDao {
         updatedProducts: List<LocalProductEntity>,
         updatedCustomer: LocalCustomerEntity?,
         payments: List<LocalPaymentEntity>,
-        udariEntry: LocalUdariEntity?,
-        outboxEntry: PendingSyncEntity
+        udariEntry: LocalUdariEntity?
     ) {
         upsertInvoice(invoice)
         if (updatedProducts.isNotEmpty()) upsertProducts(updatedProducts)
         if (updatedCustomer != null) upsertCustomer(updatedCustomer)
         if (payments.isNotEmpty()) upsertPayments(payments)
         if (udariEntry != null) upsertUdariEntry(udariEntry)
-        enqueueOutbox(outboxEntry)
     }
 
     @Transaction
@@ -188,14 +201,12 @@ interface ShopDao {
         updatedInvoice: LocalInvoiceEntity?,
         updatedCustomer: LocalCustomerEntity,
         payment: LocalPaymentEntity?,
-        udariEntry: LocalUdariEntity,
-        outboxEntry: PendingSyncEntity
+        udariEntry: LocalUdariEntity
     ) {
         if (updatedInvoice != null) upsertInvoice(updatedInvoice)
         upsertCustomer(updatedCustomer)
         if (payment != null) upsertPayment(payment)
         upsertUdariEntry(udariEntry)
-        enqueueOutbox(outboxEntry)
     }
 
     @Transaction
@@ -203,15 +214,52 @@ interface ShopDao {
         cancelledInvoice: LocalInvoiceEntity,
         restoredProducts: List<LocalProductEntity>,
         updatedCustomer: LocalCustomerEntity?,
-        reversalEntry: LocalUdariEntity?,
-        auditLog: LocalAuditLogEntity,
-        outboxEntry: PendingSyncEntity
+        reversalPayments: List<LocalPaymentEntity>,
+        reversalUdariEntry: LocalUdariEntity?,
+        auditLog: LocalAuditLogEntity
     ) {
         upsertInvoice(cancelledInvoice)
         if (restoredProducts.isNotEmpty()) upsertProducts(restoredProducts)
         if (updatedCustomer != null) upsertCustomer(updatedCustomer)
-        if (reversalEntry != null) upsertUdariEntry(reversalEntry)
+        // Reversals are appended as separate records; original payments are never deleted
+        if (reversalPayments.isNotEmpty()) upsertPayments(reversalPayments)
+        if (reversalUdariEntry != null) upsertUdariEntry(reversalUdariEntry)
         upsertAuditLog(auditLog)
-        enqueueOutbox(outboxEntry)
+    }
+
+    @Transaction
+    suspend fun restoreBackupAtomic(
+        shopId: String,
+        settings: LocalShopSettingsEntity,
+        categories: List<LocalCategoryEntity>,
+        subcategories: List<LocalSubcategoryEntity>,
+        products: List<LocalProductEntity>,
+        customers: List<LocalCustomerEntity>,
+        invoices: List<LocalInvoiceEntity>,
+        payments: List<LocalPaymentEntity>,
+        udariEntries: List<LocalUdariEntity>,
+        stockAdjustments: List<LocalStockAdjustmentEntity>,
+        auditLogs: List<LocalAuditLogEntity>
+    ) {
+        deleteAllCategoriesForShop(shopId)
+        deleteAllSubcategoriesForShop(shopId)
+        deleteAllProductsForShop(shopId)
+        deleteAllCustomersForShop(shopId)
+        deleteAllInvoicesForShop(shopId)
+        deleteAllPaymentsForShop(shopId)
+        deleteAllUdariForShop(shopId)
+        deleteAllStockAdjustmentsForShop(shopId)
+        deleteAllAuditLogsForShop(shopId)
+
+        upsertSettings(settings)
+        if (categories.isNotEmpty()) upsertCategories(categories)
+        if (subcategories.isNotEmpty()) upsertSubcategories(subcategories)
+        if (products.isNotEmpty()) upsertProducts(products)
+        if (customers.isNotEmpty()) upsertCustomers(customers)
+        if (invoices.isNotEmpty()) upsertInvoices(invoices)
+        if (payments.isNotEmpty()) upsertPayments(payments)
+        if (udariEntries.isNotEmpty()) upsertUdariEntries(udariEntries)
+        if (stockAdjustments.isNotEmpty()) upsertStockAdjustments(stockAdjustments)
+        if (auditLogs.isNotEmpty()) upsertAuditLogs(auditLogs)
     }
 }

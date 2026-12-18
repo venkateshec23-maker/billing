@@ -1,6 +1,5 @@
 package com.example.ui.screens
 
-import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -10,12 +9,12 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -31,12 +30,12 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.core.content.FileProvider
 import com.example.R
 import com.example.domain.BillingCalculator
 import com.example.domain.InvoicePdfGenerator
 import com.example.domain.WhatsAppShareHelper
 import com.example.model.*
+import com.example.ui.MoreSubScreen
 import com.example.ui.theme.*
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -44,62 +43,51 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
-enum class MoreSubScreen {
-    MENU,
-    BILL_HISTORY,
-    REPORTS,
-    INVENTORY_LOG,
-    SETTINGS,
-    BACKUP_AND_AUDIT
-}
-
 @Composable
 fun MoreHubScreen(
     activeSubScreen: MoreSubScreen,
     onSelectSubScreen: (MoreSubScreen) -> Unit,
     isOwner: Boolean,
     deviceCode: String,
-    workspace: ShopWorkspace?,
     settings: ShopSettings,
     shopQrUri: String,
-    resolvedUpiInfo: Pair<String, String> = settings.ownerUpiId to settings.ownerUpiName,
+    resolvedUpiInfo: Pair<String, String>,
     products: List<Product>,
     customers: List<Customer>,
     invoices: List<Invoice>,
     payments: List<PaymentRecord>,
     stockAdjustments: List<StockAdjustment>,
     auditLogs: List<AuditLogEntry>,
-    pendingOutboxCount: Int,
     lastBackupMillis: Long,
-    onSyncNow: () -> Unit,
+    onToggleLanguage: () -> Unit,
+    onLockSession: () -> Unit,
     onOpenInvoiceDetail: (Invoice) -> Unit,
     onResumeDraft: (Invoice) -> Unit,
-    onRecordRepayment: (Customer, Invoice?, Double, String, Boolean, String) -> Unit,
+    onRecordRepayment: (Customer, Invoice?, Long, String, Boolean, String) -> Unit,
     onCancelInvoice: (Invoice, String) -> Unit,
-    onSaveSettings: (ShopSettings, String?) -> Unit,
+    onSaveSettings: (ShopSettings) -> Unit,
+    onUpdateOwnerPin: (String, String, String) -> Unit,
+    onUpdateStaffPin: (String) -> Unit,
     onSaveShopQrUri: (String) -> Unit,
     onSetDeviceCode: (DeviceCode) -> Unit,
     onExportBackupJson: suspend () -> Result<String>,
-    onRestoreBackupJson: (String) -> Unit,
-    onSignOut: () -> Unit
+    onRestoreBackupJson: (String) -> Unit
 ) {
-    if (activeSubScreen != MoreSubScreen.MENU) {
-        BackHandler { onSelectSubScreen(MoreSubScreen.MENU) }
+    if (activeSubScreen != MoreSubScreen.HUB) {
+        BackHandler { onSelectSubScreen(MoreSubScreen.HUB) }
     }
 
     when (activeSubScreen) {
-        MoreSubScreen.MENU -> MoreMenuOverview(
+        MoreSubScreen.HUB -> MoreMenuOverview(
             isOwner = isOwner,
             deviceCode = deviceCode,
-            workspace = workspace,
             settings = settings,
             invoicesCount = invoices.size,
             draftsCount = invoices.count { it.draft },
             lowStockCount = products.count { it.trackStock && it.active && it.currentStock <= it.lowStockThreshold },
-            pendingOutboxCount = pendingOutboxCount,
-            onSyncNow = onSyncNow,
-            onSelectSubScreen = onSelectSubScreen,
-            onSignOut = onSignOut
+            onToggleLanguage = onToggleLanguage,
+            onLockSession = onLockSession,
+            onSelectSubScreen = onSelectSubScreen
         )
 
         MoreSubScreen.BILL_HISTORY -> BillHistoryScreen(
@@ -109,7 +97,7 @@ fun MoreHubScreen(
             settings = settings,
             shopQrUri = shopQrUri,
             resolvedUpiInfo = resolvedUpiInfo,
-            onBack = { onSelectSubScreen(MoreSubScreen.MENU) },
+            onBack = { onSelectSubScreen(MoreSubScreen.HUB) },
             onOpenInvoiceDetail = onOpenInvoiceDetail,
             onResumeDraft = onResumeDraft,
             onRecordRepayment = onRecordRepayment,
@@ -121,35 +109,37 @@ fun MoreHubScreen(
             invoices = invoices,
             payments = payments,
             settings = settings,
-            onBack = { onSelectSubScreen(MoreSubScreen.MENU) }
+            onBack = { onSelectSubScreen(MoreSubScreen.HUB) }
         )
 
-        MoreSubScreen.INVENTORY_LOG -> InventoryLogScreen(
+        MoreSubScreen.INVENTORY -> InventoryLogScreen(
             products = products,
             stockAdjustments = stockAdjustments,
             settings = settings,
-            onBack = { onSelectSubScreen(MoreSubScreen.MENU) }
+            onBack = { onSelectSubScreen(MoreSubScreen.HUB) }
         )
 
         MoreSubScreen.SETTINGS -> ShopSettingsScreen(
             isOwner = isOwner,
             deviceCode = deviceCode,
-            workspace = workspace,
             settings = settings,
             shopQrUri = shopQrUri,
-            onBack = { onSelectSubScreen(MoreSubScreen.MENU) },
-            onSaveSettings = onSaveSettings,
-            onSaveShopQrUri = onSaveShopQrUri,
-            onSetDeviceCode = onSetDeviceCode
-        )
-
-        MoreSubScreen.BACKUP_AND_AUDIT -> BackupAndAuditScreen(
-            isOwner = isOwner,
             lastBackupMillis = lastBackupMillis,
-            auditLogs = auditLogs,
-            onBack = { onSelectSubScreen(MoreSubScreen.MENU) },
+            onBack = { onSelectSubScreen(MoreSubScreen.HUB) },
+            onToggleLanguage = onToggleLanguage,
+            onSaveSettings = onSaveSettings,
+            onUpdateOwnerPin = onUpdateOwnerPin,
+            onUpdateStaffPin = onUpdateStaffPin,
+            onSaveShopQrUri = onSaveShopQrUri,
+            onSetDeviceCode = onSetDeviceCode,
             onExportBackupJson = onExportBackupJson,
             onRestoreBackupJson = onRestoreBackupJson
+        )
+
+        MoreSubScreen.AUDIT_LOG -> AuditLogScreen(
+            isOwner = isOwner,
+            auditLogs = auditLogs,
+            onBack = { onSelectSubScreen(MoreSubScreen.HUB) }
         )
     }
 }
@@ -158,16 +148,15 @@ fun MoreHubScreen(
 private fun MoreMenuOverview(
     isOwner: Boolean,
     deviceCode: String,
-    workspace: ShopWorkspace?,
     settings: ShopSettings,
     invoicesCount: Int,
     draftsCount: Int,
     lowStockCount: Int,
-    pendingOutboxCount: Int,
-    onSyncNow: () -> Unit,
-    onSelectSubScreen: (MoreSubScreen) -> Unit,
-    onSignOut: () -> Unit
+    onToggleLanguage: () -> Unit,
+    onLockSession: () -> Unit,
+    onSelectSubScreen: (MoreSubScreen) -> Unit
 ) {
+    val s = LocalAppStrings.current
     LazyColumn(
         modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
         contentPadding = PaddingValues(16.dp),
@@ -186,48 +175,37 @@ private fun MoreMenuOverview(
                     Image(
                         painter = painterResource(id = R.drawable.shop_logo),
                         contentDescription = "Shop Logo",
-                        modifier = Modifier.size(56.dp).clip(CircleShape).border(2.dp, TempleGold, CircleShape),
+                        modifier = Modifier.size(54.dp).clip(CircleShape).border(2.dp, TempleGold, CircleShape),
                         contentScale = ContentScale.Crop
                     )
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(settings.shopNameEn, style = MaterialTheme.typography.titleMedium, color = Color.White)
                         Text(
-                            "${if (isOwner) "OWNER" else "STAFF"} • Terminal $deviceCode",
+                            "${if (isOwner) s.ownerRole else s.staffRole} • Terminal $deviceCode",
                             style = MaterialTheme.typography.bodySmall,
                             color = TempleGoldBright
                         )
-                        if (!workspace?.joinCode.isNullOrBlank()) {
-                            Text(
-                                "Shop Join Code: ${workspace?.joinCode}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = Color.White.copy(alpha = 0.9f)
-                            )
-                        }
                     }
-                    FilledTonalIconButton(onClick = onSyncNow) {
-                        Icon(Icons.Default.Sync, contentDescription = "Sync now")
+                    IconButton(onClick = onToggleLanguage) {
+                        Icon(Icons.Default.Translate, contentDescription = s.languageToggleLabel, tint = Color.White)
                     }
                 }
             }
         }
 
         item {
-            Surface(
-                color = if (pendingOutboxCount > 0) AmberPartialContainer else EmeraldPaidContainer,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
+            Surface(color = EmeraldPaidContainer, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
+                    Icon(Icons.Default.OfflinePin, contentDescription = null, tint = EmeraldPaid, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
                     Text(
-                        if (pendingOutboxCount > 0) "$pendingOutboxCount offline record(s) queued to sync"
-                        else "Cloud Sync Active • All devices synced",
+                        "${s.offlineBadge} • 100% local Room SQLite database",
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (pendingOutboxCount > 0) AmberPartial else EmeraldPaid,
+                        color = EmeraldPaid,
                         fontWeight = FontWeight.Medium
                     )
                 }
@@ -236,8 +214,8 @@ private fun MoreMenuOverview(
 
         item {
             MoreMenuItemCard(
-                title = "Bill History & Drafts",
-                subtitle = "$invoicesCount bills ($draftsCount drafts) • PDF & WhatsApp share",
+                title = s.billHistoryTitle,
+                subtitle = "$invoicesCount bills ($draftsCount drafts) • Search item, serial #, customer",
                 icon = Icons.AutoMirrored.Filled.ReceiptLong,
                 tag = "menu_bill_history",
                 onClick = { onSelectSubScreen(MoreSubScreen.BILL_HISTORY) }
@@ -246,54 +224,56 @@ private fun MoreMenuOverview(
 
         item {
             MoreMenuItemCard(
-                title = "Sales, GST & Profit Reports",
-                subtitle = if (isOwner) "Daily / Monthly / Yearly reports & CSV/PDF export" else "Owner access only",
-                icon = Icons.Default.Assessment,
-                tag = "menu_reports",
-                onClick = { onSelectSubScreen(MoreSubScreen.REPORTS) }
-            )
-        }
-
-        item {
-            MoreMenuItemCard(
-                title = "Inventory & Stock Log",
-                subtitle = "$lowStockCount low-stock item(s) • Purchase & adjustment ledger",
+                title = s.inventoryTitle,
+                subtitle = "$lowStockCount low-stock item(s) • Purchase & correction ledger",
                 icon = Icons.Default.Inventory,
                 tag = "menu_inventory",
-                onClick = { onSelectSubScreen(MoreSubScreen.INVENTORY_LOG) }
+                onClick = { onSelectSubScreen(MoreSubScreen.INVENTORY) }
             )
         }
 
-        item {
-            MoreMenuItemCard(
-                title = "Shop Settings, UPI QR & PIN",
-                subtitle = "Header, Kannada toggle, UPI QR, Shop PIN & 3-phone setup",
-                icon = Icons.Default.Settings,
-                tag = "menu_settings",
-                onClick = { onSelectSubScreen(MoreSubScreen.SETTINGS) }
-            )
-        }
+        if (isOwner) {
+            item {
+                MoreMenuItemCard(
+                    title = s.reportsTitle,
+                    subtitle = "Daily / Monthly / Yearly • Category & item sales • CSV/PDF",
+                    icon = Icons.Default.Assessment,
+                    tag = "menu_reports",
+                    onClick = { onSelectSubScreen(MoreSubScreen.REPORTS) }
+                )
+            }
 
-        item {
-            MoreMenuItemCard(
-                title = "JSON Backup, Restore & Audit Log",
-                subtitle = "Manual full-database backup file & owner audit history",
-                icon = Icons.Default.Backup,
-                tag = "menu_backup",
-                onClick = { onSelectSubScreen(MoreSubScreen.BACKUP_AND_AUDIT) }
-            )
+            item {
+                MoreMenuItemCard(
+                    title = s.settingsTitle,
+                    subtitle = "Owner/Staff PINs, auto-lock, UPI QR, language & JSON backup",
+                    icon = Icons.Default.Settings,
+                    tag = "menu_settings",
+                    onClick = { onSelectSubScreen(MoreSubScreen.SETTINGS) }
+                )
+            }
+
+            item {
+                MoreMenuItemCard(
+                    title = s.auditLogTitle,
+                    subtitle = "Price changes, cancellations, stock & backup history",
+                    icon = Icons.Default.History,
+                    tag = "menu_audit_log",
+                    onClick = { onSelectSubScreen(MoreSubScreen.AUDIT_LOG) }
+                )
+            }
         }
 
         item {
             Spacer(Modifier.height(4.dp))
             OutlinedButton(
-                onClick = onSignOut,
-                modifier = Modifier.fillMaxWidth().height(50.dp).testTag("sign_out_button"),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                onClick = onLockSession,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp).testTag("lock_pos_button"),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = ShopMaroon)
             ) {
-                Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null)
+                Icon(Icons.Default.Lock, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
-                Text("Sign Out")
+                Text("${s.lockPos} POS")
             }
         }
     }
@@ -311,10 +291,7 @@ private fun MoreMenuItemCard(
         modifier = Modifier.fillMaxWidth().testTag(tag).clickable(onClick = onClick),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
-        Row(
-            modifier = Modifier.padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+        Row(modifier = Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
             Surface(color = ShopMaroonContainer, shape = RoundedCornerShape(12.dp)) {
                 Icon(icon, contentDescription = null, tint = ShopMaroon, modifier = Modifier.padding(10.dp).size(24.dp))
             }
@@ -350,13 +327,14 @@ private fun BillHistoryScreen(
     customers: List<Customer>,
     settings: ShopSettings,
     shopQrUri: String,
-    resolvedUpiInfo: Pair<String, String> = settings.ownerUpiId to settings.ownerUpiName,
+    resolvedUpiInfo: Pair<String, String>,
     onBack: () -> Unit,
     onOpenInvoiceDetail: (Invoice) -> Unit,
     onResumeDraft: (Invoice) -> Unit,
-    onRecordRepayment: (Customer, Invoice?, Double, String, Boolean, String) -> Unit,
+    onRecordRepayment: (Customer, Invoice?, Long, String, Boolean, String) -> Unit,
     onCancelInvoice: (Invoice, String) -> Unit
 ) {
+    val s = LocalAppStrings.current
     var search by remember { mutableStateOf("") }
     var statusFilter by remember { mutableStateOf("ALL") }
     var cancelingInvoice by remember { mutableStateOf<Invoice?>(null) }
@@ -364,33 +342,39 @@ private fun BillHistoryScreen(
     var repayTarget by remember { mutableStateOf<Pair<Customer, Invoice>?>(null) }
 
     val filtered = remember(invoices, search, statusFilter) {
+        val q = search.trim()
         invoices.filter { inv ->
             val matchStatus = when (statusFilter) {
                 "ALL" -> true
                 "DRAFT" -> inv.draft
                 else -> !inv.draft && inv.paymentStatus == statusFilter
             }
-            val matchQuery = search.isBlank() ||
-                inv.invoiceNumber.contains(search, true) ||
-                inv.customerName.contains(search, true) ||
-                inv.customerMobile.contains(search, true)
+            val matchQuery = q.isBlank() ||
+                inv.invoiceNumber.contains(q, true) ||
+                inv.customerName.contains(q, true) ||
+                inv.customerMobile.contains(q, true) ||
+                inv.items.any { line ->
+                    line.productName.contains(q, true) ||
+                        line.variantName.contains(q, true) ||
+                        line.serialNumber.contains(q, true)
+                }
             matchStatus && matchQuery
         }
     }
 
     Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        SubScreenTopBar("Bill History & Drafts", onBack)
+        SubScreenTopBar(s.billHistoryTitle, onBack)
 
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(
                 value = search,
                 onValueChange = { search = it },
-                placeholder = { Text("Search invoice #, customer, mobile") },
+                placeholder = { Text(s.searchBillsHint) },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                 singleLine = true,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth().testTag("bill_history_search_input")
             )
-            androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 val statuses = listOf("ALL", "PAID", "PARTIALLY_PAID", "CREDIT_UDARI", "DRAFT", "CANCELLED")
                 items(statuses) { st ->
                     FilterChip(
@@ -412,10 +396,11 @@ private fun BillHistoryScreen(
                 val statusColor = when (inv.paymentStatus) {
                     PaymentStatus.PAID.name -> EmeraldPaid
                     PaymentStatus.PARTIALLY_PAID.name -> AmberPartial
-                    PaymentStatus.CANCELLED.name -> MutedBronze
+                    PaymentStatus.CANCELLED.name -> CrimsonUdari
                     PaymentStatus.DRAFT.name -> CobaltUpi
                     else -> CrimsonUdari
                 }
+                val serials = inv.items.mapNotNull { it.serialNumber.takeIf(String::isNotBlank) }
                 Card(
                     modifier = Modifier.fillMaxWidth().clickable { onOpenInvoiceDetail(inv) },
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
@@ -423,22 +408,33 @@ private fun BillHistoryScreen(
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(inv.invoiceNumber, style = MaterialTheme.typography.titleSmall, color = ShopMaroon)
+                                Text(
+                                    "${inv.invoiceNumber} • ${if (inv.gstInvoice) "GST" else "Normal"}",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = ShopMaroon
+                                )
                                 Text(
                                     "${inv.customerName} • ${sdf.format(Date(inv.createdAtMillis))}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+                                if (serials.isNotEmpty()) {
+                                    Text(
+                                        "S/N: ${serials.joinToString(", ")}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = ShopMaroon
+                                    )
+                                }
                             }
                             Column(horizontalAlignment = Alignment.End) {
-                                Text(BillingCalculator.formatInr(inv.grandTotal), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                Text(BillingCalculator.formatInr(inv.grandTotalPaise), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                                 Text(inv.paymentStatus.replace("_", " "), style = MaterialTheme.typography.labelSmall, color = statusColor)
                             }
                         }
 
-                        if (inv.balanceAmount > 0.01 && !inv.draft && inv.paymentStatus != PaymentStatus.CANCELLED.name) {
+                        if (inv.balanceAmountPaise > 0L && !inv.draft && inv.paymentStatus != PaymentStatus.CANCELLED.name) {
                             Text(
-                                "Due Balance: ${BillingCalculator.formatInr(inv.balanceAmount)}",
+                                "Due Balance: ${BillingCalculator.formatInr(inv.balanceAmountPaise)}",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = CrimsonUdari
                             )
@@ -448,20 +444,20 @@ private fun BillHistoryScreen(
                             if (inv.draft) {
                                 OutlinedButton(
                                     onClick = { onResumeDraft(inv) },
-                                    modifier = Modifier.height(48.dp)
+                                    modifier = Modifier.heightIn(min = 48.dp)
                                 ) { Text("Resume Draft") }
                             } else {
                                 OutlinedButton(
                                     onClick = { onOpenInvoiceDetail(inv) },
-                                    modifier = Modifier.height(48.dp)
+                                    modifier = Modifier.heightIn(min = 48.dp)
                                 ) { Text("PDF / WhatsApp") }
 
-                                if (inv.balanceAmount > 0.01 && inv.paymentStatus != PaymentStatus.CANCELLED.name && inv.customerId.isNotBlank()) {
+                                if (inv.balanceAmountPaise > 0L && inv.paymentStatus != PaymentStatus.CANCELLED.name && inv.customerId.isNotBlank()) {
                                     val matchedCust = customers.firstOrNull { it.id == inv.customerId }
                                     if (matchedCust != null) {
                                         TextButton(
                                             onClick = { repayTarget = matchedCust to inv },
-                                            modifier = Modifier.height(48.dp)
+                                            modifier = Modifier.heightIn(min = 48.dp)
                                         ) { Text("Collect Due") }
                                     }
                                 }
@@ -472,7 +468,7 @@ private fun BillHistoryScreen(
                                             cancelingInvoice = inv
                                             cancelReason = ""
                                         },
-                                        modifier = Modifier.height(48.dp)
+                                        modifier = Modifier.heightIn(min = 48.dp)
                                     ) {
                                         Text("Cancel", color = MaterialTheme.colorScheme.error)
                                     }
@@ -491,7 +487,7 @@ private fun BillHistoryScreen(
             title = { Text("Cancel ${inv.invoiceNumber}?") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Cancelling reverses product stock, customer total purchases, and any Udari balance.")
+                    Text(s.reversalNote)
                     OutlinedTextField(
                         value = cancelReason,
                         onValueChange = { cancelReason = it },
@@ -522,8 +518,8 @@ private fun BillHistoryScreen(
             settings = settings,
             shopQrUri = shopQrUri,
             resolvedUpiInfo = resolvedUpiInfo,
-            onConfirm = { amt, method, upiOk, note ->
-                onRecordRepayment(cust, inv, amt, method, upiOk, note)
+            onConfirm = { amtPaise, method, upiOk, note ->
+                onRecordRepayment(cust, inv, amtPaise, method, upiOk, note)
                 repayTarget = null
             },
             onDismiss = { repayTarget = null }
@@ -541,7 +537,8 @@ private fun ReportsScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var range by remember { mutableStateOf(0) } // 0=Today, 1=Week, 2=Month, 3=Year, 4=All
+    val s = LocalAppStrings.current
+    var range by remember { mutableStateOf(0) } // 0=Daily, 1=Monthly, 2=Yearly, 3=All
     var exportNotice by remember { mutableStateOf<String?>(null) }
 
     val startMillis = remember(range) {
@@ -551,9 +548,8 @@ private fun ReportsScreen(
         }
         when (range) {
             0 -> cal.timeInMillis
-            1 -> cal.apply { add(Calendar.DAY_OF_YEAR, -6) }.timeInMillis
-            2 -> cal.apply { set(Calendar.DAY_OF_MONTH, 1) }.timeInMillis
-            3 -> cal.apply { set(Calendar.DAY_OF_YEAR, 1) }.timeInMillis
+            1 -> cal.apply { set(Calendar.DAY_OF_MONTH, 1) }.timeInMillis
+            2 -> cal.apply { set(Calendar.DAY_OF_YEAR, 1) }.timeInMillis
             else -> 0L
         }
     }
@@ -565,26 +561,32 @@ private fun ReportsScreen(
         payments.filter { it.createdAtMillis >= startMillis }
     }
 
-    val totalSales = activeInvoices.sumOf { it.grandTotal }
-    val totalCash = rangePayments.filter { it.method == "CASH" }.sumOf { it.amount }
-    val totalUpi = rangePayments.filter { it.method == "UPI" }.sumOf { it.amount }
-    val totalCredit = activeInvoices.sumOf { it.balanceAmount }
-    val totalDiscount = activeInvoices.sumOf { it.itemDiscountsTotal + it.billDiscount }
-    val totalTaxable = activeInvoices.filter { it.gstInvoice }.sumOf { it.taxableValue }
-    val totalCgst = activeInvoices.filter { it.gstInvoice }.sumOf { it.cgstTotal }
-    val totalSgst = activeInvoices.filter { it.gstInvoice }.sumOf { it.sgstTotal }
-    val totalIgst = activeInvoices.filter { it.gstInvoice }.sumOf { it.igstTotal }
+    val totalSalesPaise = activeInvoices.sumOf { it.grandTotalPaise }
+    val totalCashPaise = rangePayments.filter { it.method.equals("CASH", true) }.sumOf { it.amountPaise }.coerceAtLeast(0L)
+    val totalUpiPaise = rangePayments.filter { it.method.equals("UPI", true) && it.upiConfirmed }.sumOf { it.amountPaise }.coerceAtLeast(0L)
+    val totalCreditPaise = activeInvoices.sumOf { it.balanceAmountPaise }
+    val totalDiscountPaise = activeInvoices.sumOf { it.itemDiscountsTotalPaise + it.billDiscountPaise }
+    val totalTaxablePaise = activeInvoices.filter { it.gstInvoice }.sumOf { it.taxableValuePaise }
+    val totalCgstPaise = activeInvoices.filter { it.gstInvoice }.sumOf { it.cgstTotalPaise }
+    val totalSgstPaise = activeInvoices.filter { it.gstInvoice }.sumOf { it.sgstTotalPaise }
+    val totalIgstPaise = activeInvoices.filter { it.gstInvoice }.sumOf { it.igstTotalPaise }
 
     val allLines = remember(activeInvoices) { activeInvoices.flatMap { it.items } }
-    val costedLines = remember(allLines) { allLines.filter { it.purchaseCostSnapshot > 0.0 } }
-    val knownCostRevenue = costedLines.sumOf { it.lineTotal }
-    val knownPurchaseCost = costedLines.sumOf { it.purchaseCostSnapshot * it.quantity }
-    val knownProfit = BillingCalculator.roundToDecimals(knownCostRevenue - knownPurchaseCost, 2)
+    val costedLines = remember(allLines) { allLines.filter { it.purchaseCostSnapshotPaise > 0L } }
+    val knownCostRevenuePaise = costedLines.sumOf { it.lineTotalPaise }
+    val knownPurchaseCostPaise = costedLines.sumOf { BillingCalculator.lineGrossPaise(it.quantity, it.purchaseCostSnapshotPaise) }
+    val knownProfitPaise = knownCostRevenuePaise - knownPurchaseCostPaise
 
     val byCategory = remember(allLines) {
         allLines.groupBy { it.categoryName.ifBlank { "OTHER" } }
-            .mapValues { (_, list) -> list.sumOf { it.lineTotal } }
+            .mapValues { (_, list) -> list.sumOf { it.lineTotalPaise } }
             .entries.sortedByDescending { it.value }
+    }
+    val byItem = remember(allLines) {
+        allLines.groupBy { it.displayName() }
+            .mapValues { (_, list) -> list.sumOf { it.lineTotalPaise } }
+            .entries.sortedByDescending { it.value }
+            .take(15)
     }
 
     val exportCsvLauncher = rememberLauncherForActivityResult(
@@ -592,9 +594,19 @@ private fun ReportsScreen(
     ) { uri ->
         if (uri != null) {
             scope.launch {
-                val sb = StringBuilder("invoiceNumber,dateMillis,customerName,gstInvoice,taxableValue,cgst,sgst,igst,grandTotal,cashPaid,upiPaid,balance\n")
+                val sb = StringBuilder("invoiceNumber,dateMillis,customerName,gstInvoice,taxableRs,cgstRs,sgstRs,igstRs,grandTotalRs,cashPaidRs,upiPaidRs,balanceRs\n")
                 activeInvoices.forEach { inv ->
-                    sb.append("${inv.invoiceNumber},${inv.createdAtMillis},\"${inv.customerName}\",${inv.gstInvoice},${inv.taxableValue},${inv.cgstTotal},${inv.sgstTotal},${inv.igstTotal},${inv.grandTotal},${inv.cashPaid},${inv.upiPaid},${inv.balanceAmount}\n")
+                    sb.append(
+                        "${inv.invoiceNumber},${inv.createdAtMillis},\"${inv.customerName}\",${inv.gstInvoice}," +
+                            "${BillingCalculator.paiseToRupeesDecimal(inv.taxableValuePaise)}," +
+                            "${BillingCalculator.paiseToRupeesDecimal(inv.cgstTotalPaise)}," +
+                            "${BillingCalculator.paiseToRupeesDecimal(inv.sgstTotalPaise)}," +
+                            "${BillingCalculator.paiseToRupeesDecimal(inv.igstTotalPaise)}," +
+                            "${BillingCalculator.paiseToRupeesDecimal(inv.grandTotalPaise)}," +
+                            "${BillingCalculator.paiseToRupeesDecimal(inv.cashPaidPaise)}," +
+                            "${BillingCalculator.paiseToRupeesDecimal(inv.upiPaidPaise)}," +
+                            "${BillingCalculator.paiseToRupeesDecimal(inv.balanceAmountPaise)}\n"
+                    )
                 }
                 context.contentResolver.openOutputStream(uri)?.use { it.write(sb.toString().toByteArray(Charsets.UTF_8)) }
                 exportNotice = "Sales report CSV exported."
@@ -603,7 +615,7 @@ private fun ReportsScreen(
     }
 
     Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        SubScreenTopBar("Sales & GST Reports", onBack)
+        SubScreenTopBar(s.reportsTitle, onBack)
 
         if (!isOwner) {
             Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
@@ -611,12 +623,7 @@ private fun ReportsScreen(
                     Column(modifier = Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Icon(Icons.Default.Lock, contentDescription = null, tint = OnSoftGoldContainer, modifier = Modifier.size(36.dp))
                         Spacer(Modifier.height(10.dp))
-                        Text("Owner Access Required", style = MaterialTheme.typography.titleMedium, color = OnSoftGoldContainer)
-                        Text(
-                            "Full financial reports, GST summaries, and profit margins are restricted to the Shop Owner.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = OnSoftGoldContainer
-                        )
+                        Text(s.ownerAccessRequired, style = MaterialTheme.typography.titleMedium, color = OnSoftGoldContainer)
                     }
                 }
             }
@@ -629,8 +636,8 @@ private fun ReportsScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item {
-                val ranges = listOf("Today", "Week", "Month", "Year", "All")
-                androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                val ranges = listOf(s.dailyTab, s.monthlyTab, s.yearlyTab, s.allTimeTab)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(ranges.indices.toList()) { idx ->
                         FilterChip(selected = range == idx, onClick = { range = idx }, label = { Text(ranges[idx]) })
                     }
@@ -641,11 +648,11 @@ private fun ReportsScreen(
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("Sales & Collections (${activeInvoices.size} Bills)", style = MaterialTheme.typography.titleMedium, color = ShopMaroon)
-                        ReportRow("Total Sales", BillingCalculator.formatInr(totalSales), ShopMaroon)
-                        ReportRow("Cash Collected", BillingCalculator.formatInr(totalCash), EmeraldPaid)
-                        ReportRow("UPI Collection", BillingCalculator.formatInr(totalUpi), CobaltUpi)
-                        ReportRow("Credit / Udari Balance", BillingCalculator.formatInr(totalCredit), CrimsonUdari)
-                        ReportRow("Discounts Given", BillingCalculator.formatInr(totalDiscount), MutedBronze)
+                        ReportRow("Total Sales", BillingCalculator.formatInr(totalSalesPaise), ShopMaroon)
+                        ReportRow("Cash Collected", BillingCalculator.formatInr(totalCashPaise), EmeraldPaid)
+                        ReportRow("UPI (Confirmed)", BillingCalculator.formatInr(totalUpiPaise), CobaltUpi)
+                        ReportRow("Credit / Udari", BillingCalculator.formatInr(totalCreditPaise), CrimsonUdari)
+                        ReportRow("Discounts Given", BillingCalculator.formatInr(totalDiscountPaise), MutedBronze)
                     }
                 }
             }
@@ -654,10 +661,10 @@ private fun ReportsScreen(
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("GST Tax Summary", style = MaterialTheme.typography.titleMedium, color = ShopMaroon)
-                        ReportRow("GST Taxable Value", BillingCalculator.formatInr(totalTaxable))
-                        ReportRow("CGST", BillingCalculator.formatInr(totalCgst))
-                        ReportRow("SGST", BillingCalculator.formatInr(totalSgst))
-                        ReportRow("IGST", BillingCalculator.formatInr(totalIgst))
+                        ReportRow("Taxable Value", BillingCalculator.formatInr(totalTaxablePaise))
+                        ReportRow("CGST", BillingCalculator.formatInr(totalCgstPaise))
+                        ReportRow("SGST", BillingCalculator.formatInr(totalSgstPaise))
+                        ReportRow("IGST", BillingCalculator.formatInr(totalIgstPaise))
                     }
                 }
             }
@@ -665,17 +672,13 @@ private fun ReportsScreen(
             item {
                 Card(colors = CardDefaults.cardColors(containerColor = SoftGoldContainer)) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("Real Profit (Configured Costs Only)", style = MaterialTheme.typography.titleMedium, color = OnSoftGoldContainer)
+                        Text("Gross Profit (Configured Costs)", style = MaterialTheme.typography.titleMedium, color = OnSoftGoldContainer)
                         if (costedLines.isEmpty()) {
-                            Text(
-                                "Purchase cost is not entered on these items yet. Edit products to add Purchase Cost for profit tracking.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = OnSoftGoldContainer
-                            )
+                            Text("Add Purchase Cost on items to track profit.", style = MaterialTheme.typography.bodySmall, color = OnSoftGoldContainer)
                         } else {
-                            ReportRow("Revenue (${costedLines.size}/${allLines.size} items)", BillingCalculator.formatInr(knownCostRevenue), OnSoftGoldContainer)
-                            ReportRow("Purchase Cost", BillingCalculator.formatInr(knownPurchaseCost), OnSoftGoldContainer)
-                            ReportRow("Gross Profit", BillingCalculator.formatInr(knownProfit), EmeraldPaid)
+                            ReportRow("Revenue (${costedLines.size}/${allLines.size} lines)", BillingCalculator.formatInr(knownCostRevenuePaise), OnSoftGoldContainer)
+                            ReportRow("Purchase Cost", BillingCalculator.formatInr(knownPurchaseCostPaise), OnSoftGoldContainer)
+                            ReportRow("Gross Profit", BillingCalculator.formatInr(knownProfitPaise), EmeraldPaid)
                         }
                     }
                 }
@@ -685,10 +688,19 @@ private fun ReportsScreen(
                 item {
                     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("Category Breakdown", style = MaterialTheme.typography.titleMedium, color = ShopMaroon)
-                            byCategory.forEach { (cat, amt) ->
-                                ReportRow(cat, BillingCalculator.formatInr(amt))
-                            }
+                            Text("Category Sales", style = MaterialTheme.typography.titleMedium, color = ShopMaroon)
+                            byCategory.forEach { (cat, amt) -> ReportRow(cat, BillingCalculator.formatInr(amt)) }
+                        }
+                    }
+                }
+            }
+
+            if (byItem.isNotEmpty()) {
+                item {
+                    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Top Item Sales", style = MaterialTheme.typography.titleMedium, color = ShopMaroon)
+                            byItem.forEach { (item, amt) -> ReportRow(item, BillingCalculator.formatInr(amt)) }
                         }
                     }
                 }
@@ -704,29 +716,31 @@ private fun ReportsScreen(
                         onClick = {
                             val lines = listOf(
                                 "Bills Count: ${activeInvoices.size}",
-                                "Total Sales: ${BillingCalculator.formatInr(totalSales)}",
-                                "Cash Collected: ${BillingCalculator.formatInr(totalCash)}",
-                                "UPI Collection: ${BillingCalculator.formatInr(totalUpi)}",
-                                "Credit Balance: ${BillingCalculator.formatInr(totalCredit)}",
-                                "GST CGST/SGST/IGST: ${BillingCalculator.formatInr(totalCgst)} / ${BillingCalculator.formatInr(totalSgst)} / ${BillingCalculator.formatInr(totalIgst)}",
-                                "Real Profit (Known Cost items): ${BillingCalculator.formatInr(knownProfit)}"
-                            ) + byCategory.map { "${it.key}: ${BillingCalculator.formatInr(it.value)}" }
+                                "Total Sales: ${BillingCalculator.formatInr(totalSalesPaise)}",
+                                "Cash Collected: ${BillingCalculator.formatInr(totalCashPaise)}",
+                                "UPI (Confirmed): ${BillingCalculator.formatInr(totalUpiPaise)}",
+                                "Credit / Udari: ${BillingCalculator.formatInr(totalCreditPaise)}",
+                                "Discounts: ${BillingCalculator.formatInr(totalDiscountPaise)}",
+                                "GST CGST/SGST/IGST: ${BillingCalculator.formatInr(totalCgstPaise)} / ${BillingCalculator.formatInr(totalSgstPaise)} / ${BillingCalculator.formatInr(totalIgstPaise)}",
+                                "Gross Profit (costed lines): ${BillingCalculator.formatInr(knownProfitPaise)}"
+                            ) + byCategory.map { "Cat ${it.key}: ${BillingCalculator.formatInr(it.value)}" } +
+                                byItem.map { "Item ${it.key}: ${BillingCalculator.formatInr(it.value)}" }
                             val pdf = InvoicePdfGenerator.generateSalesReportPdf(context, "Sales Report", lines, settings)
                             WhatsAppShareHelper.sharePdfFile(context, pdf, "${settings.shopNameEn} Sales Report", "Share Sales Report PDF")
                         },
-                        modifier = Modifier.weight(1f).height(48.dp)
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                     ) {
                         Icon(Icons.Default.PictureAsPdf, contentDescription = null)
                         Spacer(Modifier.width(6.dp))
-                        Text("Share PDF")
+                        Text(s.exportPdfButton)
                     }
                     Button(
                         onClick = { exportCsvLauncher.launch("shree_sai_sales_report.csv") },
-                        modifier = Modifier.weight(1f).height(48.dp)
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                     ) {
                         Icon(Icons.Default.FileDownload, contentDescription = null)
                         Spacer(Modifier.width(6.dp))
-                        Text("Export CSV")
+                        Text(s.exportCsvButton)
                     }
                 }
             }
@@ -737,7 +751,7 @@ private fun ReportsScreen(
 @Composable
 private fun ReportRow(label: String, value: String, valueColor: Color = MaterialTheme.colorScheme.onSurface) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(label, style = MaterialTheme.typography.bodyMedium)
+        Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
         Text(value, style = MaterialTheme.typography.titleSmall, color = valueColor, fontWeight = FontWeight.Bold)
     }
 }
@@ -749,12 +763,13 @@ private fun InventoryLogScreen(
     settings: ShopSettings,
     onBack: () -> Unit
 ) {
+    val s = LocalAppStrings.current
     val tracked = remember(products) { products.filter { it.trackStock } }
     val lowStock = remember(tracked) { tracked.filter { it.active && it.currentStock <= it.lowStockThreshold } }
     val sdf = SimpleDateFormat("dd MMM, hh:mm a", Locale.getDefault())
 
     Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        SubScreenTopBar("Inventory & Stock Log", onBack)
+        SubScreenTopBar(s.inventoryTitle, onBack)
 
         LazyColumn(
             modifier = Modifier.weight(1f),
@@ -781,7 +796,7 @@ private fun InventoryLogScreen(
             }
 
             if (lowStock.isNotEmpty()) {
-                item { Text("Low Stock Alerts", style = MaterialTheme.typography.titleMedium, color = CrimsonUdari) }
+                item { Text(s.lowStockAlerts, style = MaterialTheme.typography.titleMedium, color = CrimsonUdari) }
                 items(lowStock, key = { "low_${it.id}" }) { p ->
                     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                         Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -803,22 +818,16 @@ private fun InventoryLogScreen(
                 }
             }
 
-            item { Text("Recent Stock Adjustments (${stockAdjustments.size})", style = MaterialTheme.typography.titleMedium) }
+            item { Text("Stock Adjustments (${stockAdjustments.size})", style = MaterialTheme.typography.titleMedium) }
             if (stockAdjustments.isEmpty()) {
-                item {
-                    Text(
-                        "No stock adjustments recorded yet.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+                item { Text("No stock adjustments recorded yet.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             } else {
                 items(stockAdjustments, key = { it.id }) { adj ->
                     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                         Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("${adj.productName} (${adj.adjustmentType})", style = MaterialTheme.typography.titleSmall)
-                                Text("${adj.reason} • ${sdf.format(Date(adj.createdAtMillis))}", style = MaterialTheme.typography.bodySmall)
+                                Text("${adj.reason} • ${adj.recordedByRole} • ${sdf.format(Date(adj.createdAtMillis))}", style = MaterialTheme.typography.bodySmall)
                             }
                             Text(
                                 (if (adj.delta >= 0) "+" else "") + adj.delta.toString(),
@@ -826,6 +835,46 @@ private fun InventoryLogScreen(
                                 color = if (adj.delta >= 0) EmeraldPaid else CrimsonUdari,
                                 fontWeight = FontWeight.Bold
                             )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AuditLogScreen(
+    isOwner: Boolean,
+    auditLogs: List<AuditLogEntry>,
+    onBack: () -> Unit
+) {
+    val s = LocalAppStrings.current
+    val sdf = SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault())
+    Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        SubScreenTopBar(s.auditLogTitle, onBack)
+        if (!isOwner) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(s.ownerAccessRequired)
+            }
+            return
+        }
+        LazyColumn(
+            modifier = Modifier.weight(1f),
+            contentPadding = PaddingValues(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (auditLogs.isEmpty()) {
+                item { Text("No audit events recorded yet.", style = MaterialTheme.typography.bodySmall) }
+            } else {
+                items(auditLogs, key = { it.id }) { log ->
+                    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("${log.action} (${log.actorRole})", style = MaterialTheme.typography.labelLarge, color = ShopMaroon)
+                                Text(sdf.format(Date(log.createdAtMillis)), style = MaterialTheme.typography.labelSmall, color = MutedBronze)
+                            }
+                            Text(log.details, style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }

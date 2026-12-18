@@ -26,7 +26,7 @@ object UpiQrGenerator {
     fun buildUpiUri(
         upiId: String,
         payeeName: String,
-        amount: Double,
+        amountPaise: Long,
         transactionNote: String
     ): String {
         val cleanId = upiId.trim()
@@ -37,8 +37,9 @@ object UpiQrGenerator {
             .appendQueryParameter("pa", cleanId)
             .appendQueryParameter("pn", payeeName.ifBlank { "Shree Sai Steels and Gifts" })
             .appendQueryParameter("cu", "INR")
-        if (amount > 0.0) {
-            builder.appendQueryParameter("am", String.format(Locale.US, "%.2f", amount))
+        if (amountPaise > 0L) {
+            val formattedAmount = BillingCalculator.paiseToRupeesDecimal(amountPaise).toPlainString()
+            builder.appendQueryParameter("am", formattedAmount)
         }
         if (transactionNote.isNotBlank()) {
             builder.appendQueryParameter("tn", transactionNote.take(60))

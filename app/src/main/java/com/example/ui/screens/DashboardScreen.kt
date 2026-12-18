@@ -27,7 +27,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
-import com.example.data.local.SyncConflictEntity
 import com.example.domain.BillingCalculator
 import com.example.model.Invoice
 import com.example.model.PaymentStatus
@@ -45,22 +44,19 @@ fun DashboardScreen(
     isOwner: Boolean,
     metrics: DashboardMetrics,
     recentInvoices: List<Invoice>,
-    pendingOutboxCount: Int,
-    isSyncing: Boolean,
     lastBackupMillis: Long,
-    conflicts: List<SyncConflictEntity>,
-    onSyncNow: () -> Unit,
+    onToggleLanguage: () -> Unit,
     onLockSession: () -> Unit,
     onNewBillClick: () -> Unit,
     onProductsClick: () -> Unit,
-    onCustomersClick: () -> Unit,
+    onInventoryClick: () -> Unit,
     onUdariClick: () -> Unit,
     onReportsClick: () -> Unit,
     onSettingsClick: () -> Unit,
     onBackupClick: () -> Unit,
-    onInvoiceClick: (Invoice) -> Unit,
-    onResolveConflict: (String) -> Unit
+    onInvoiceClick: (Invoice) -> Unit
 ) {
+    val s = LocalAppStrings.current
     val needsBackupReminder = remember(lastBackupMillis) {
         lastBackupMillis == 0L || (System.currentTimeMillis() - lastBackupMillis) > 24L * 60L * 60L * 1000L
     }
@@ -72,7 +68,6 @@ fun DashboardScreen(
         contentPadding = PaddingValues(bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Bright Saffron & Warm Gold POS Header
         item {
             Box(
                 modifier = Modifier
@@ -128,18 +123,18 @@ fun DashboardScreen(
                                         shape = RoundedCornerShape(6.dp)
                                     ) {
                                         Text(
-                                            text = "${if (isOwner) "OWNER" else "STAFF"} • $deviceCode",
+                                            text = "${if (isOwner) s.ownerRole else s.staffRole} • $deviceCode",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = Color.White,
                                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                         )
                                     }
                                     Surface(
-                                        color = if (pendingOutboxCount > 0) AmberPartial else EmeraldPaid,
+                                        color = EmeraldPaid,
                                         shape = RoundedCornerShape(6.dp)
                                     ) {
                                         Text(
-                                            text = if (pendingOutboxCount > 0) "Pending ($pendingOutboxCount)" else "Synced",
+                                            text = s.offlineBadge,
                                             style = MaterialTheme.typography.labelSmall,
                                             color = Color.White,
                                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
@@ -150,26 +145,29 @@ fun DashboardScreen(
                         }
 
                         Row {
-                            IconButton(onClick = onSyncNow, enabled = !isSyncing) {
+                            IconButton(
+                                onClick = onToggleLanguage,
+                                modifier = Modifier.testTag("dashboard_language_toggle")
+                            ) {
                                 Icon(
-                                    imageVector = Icons.Default.Sync,
-                                    contentDescription = "Sync now",
+                                    imageVector = Icons.Default.Translate,
+                                    contentDescription = s.languageToggleLabel,
                                     tint = Color.White
                                 )
                             }
-                            if (settings.pinHash.isNotBlank()) {
-                                IconButton(onClick = onLockSession) {
-                                    Icon(
-                                        imageVector = Icons.Default.Lock,
-                                        contentDescription = "Lock POS",
-                                        tint = Color.White
-                                    )
-                                }
+                            IconButton(
+                                onClick = onLockSession,
+                                modifier = Modifier.testTag("dashboard_lock_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Lock,
+                                    contentDescription = s.lockPos,
+                                    tint = Color.White
+                                )
                             }
                         }
                     }
 
-                    // Prominent Quick New Bill CTA
                     Button(
                         onClick = onNewBillClick,
                         colors = ButtonDefaults.buttonColors(
@@ -179,13 +177,13 @@ fun DashboardScreen(
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(54.dp)
+                            .heightIn(min = 54.dp)
                             .testTag("dashboard_new_bill_button")
                     ) {
                         Icon(Icons.Default.AddShoppingCart, contentDescription = null)
                         Spacer(Modifier.width(10.dp))
                         Text(
-                            text = "NEW BILL / SALE",
+                            text = s.quickNewBill.uppercase(),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
@@ -194,30 +192,38 @@ fun DashboardScreen(
             }
         }
 
-        // Sync Conflicts Alert
-        items(conflicts, key = { it.id }) { conflict ->
-            Card(
-                colors = CardDefaults.cardColors(containerColor = CrimsonUdariContainer),
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
-            ) {
-                Row(
-                    modifier = Modifier.padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically
+        if (metrics.lowStockProducts.isNotEmpty()) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = CrimsonUdariContainer),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
                 ) {
-                    Icon(Icons.Default.Warning, contentDescription = null, tint = CrimsonUdari)
-                    Spacer(Modifier.width(10.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(conflict.title, style = MaterialTheme.typography.titleSmall, color = CrimsonUdari)
-                        Text(conflict.message, style = MaterialTheme.typography.bodySmall)
-                    }
-                    TextButton(onClick = { onResolveConflict(conflict.id) }) {
-                        Text("Acknowledge")
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.Warning, contentDescription = null, tint = CrimsonUdari)
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "${s.lowStockAlerts} (${metrics.lowStockProducts.size})",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = CrimsonUdari
+                            )
+                            Text(
+                                metrics.lowStockProducts.take(3).joinToString(", ") {
+                                    "${it.name} (${BillingCalculator.formatQuantity(it.currentStock, it.unit, settings.weightPrecision)})"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = CrimsonUdari
+                            )
+                        }
+                        TextButton(onClick = onInventoryClick) { Text("View") }
                     }
                 }
             }
         }
 
-        // Daily Backup Reminder
         if (needsBackupReminder && isOwner) {
             item {
                 Card(
@@ -232,44 +238,41 @@ fun DashboardScreen(
                         Spacer(Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                "Daily Backup Reminder",
+                                "Backup Reminder",
                                 style = MaterialTheme.typography.titleSmall,
                                 color = OnSoftGoldContainer
                             )
                             Text(
-                                "Save a manual JSON backup copy of all shop bills & Udari.",
+                                s.backupReminder,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = OnSoftGoldContainer
                             )
                         }
-                        TextButton(onClick = onBackupClick) {
-                            Text("Backup")
-                        }
+                        TextButton(onClick = onBackupClick) { Text("Backup") }
                     }
                 }
             }
         }
 
-        // Today's KPI Metrics Grid
         item {
             Column(
                 modifier = Modifier.padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text("Today's Shop Summary", style = MaterialTheme.typography.titleMedium)
+                Text(s.todaySales, style = MaterialTheme.typography.titleMedium)
 
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     KpiMetricCard(
-                        title = "Today's Total Sales",
-                        value = BillingCalculator.formatInr(metrics.todaySales),
+                        title = s.todaySales,
+                        value = BillingCalculator.formatInr(metrics.todaySalesPaise),
                         accent = ShopMaroon,
                         bg = ShopMaroonContainer,
                         icon = Icons.Default.PointOfSale,
                         modifier = Modifier.weight(1f)
                     )
                     KpiMetricCard(
-                        title = "Bills Generated",
-                        value = metrics.billsCountToday.toString(),
+                        title = "Bills",
+                        value = metrics.todayInvoiceCount.toString(),
                         accent = OnSoftGoldContainer,
                         bg = SoftGoldContainer,
                         icon = Icons.AutoMirrored.Filled.ReceiptLong,
@@ -279,16 +282,16 @@ fun DashboardScreen(
 
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     KpiMetricCard(
-                        title = "Cash Collected",
-                        value = BillingCalculator.formatInr(metrics.todayCash),
+                        title = s.cashCollected,
+                        value = BillingCalculator.formatInr(metrics.cashCollectedPaise),
                         accent = EmeraldPaid,
                         bg = EmeraldPaidContainer,
                         icon = Icons.Default.Payments,
                         modifier = Modifier.weight(1f)
                     )
                     KpiMetricCard(
-                        title = "UPI Collection",
-                        value = BillingCalculator.formatInr(metrics.todayUpi),
+                        title = s.upiCollected,
+                        value = BillingCalculator.formatInr(metrics.upiCollectedPaise),
                         accent = CobaltUpi,
                         bg = CobaltUpiContainer,
                         icon = Icons.Default.QrCode2,
@@ -298,16 +301,16 @@ fun DashboardScreen(
 
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     KpiMetricCard(
-                        title = "Today's Credit Sales",
-                        value = BillingCalculator.formatInr(metrics.todayCredit),
+                        title = s.creditGiven,
+                        value = BillingCalculator.formatInr(metrics.creditGivenPaise),
                         accent = AmberPartial,
                         bg = AmberPartialContainer,
                         icon = Icons.Default.Schedule,
                         modifier = Modifier.weight(1f)
                     )
                     KpiMetricCard(
-                        title = "Total Pending Udari",
-                        value = BillingCalculator.formatInr(metrics.totalOutstandingUdari),
+                        title = s.pendingUdari,
+                        value = BillingCalculator.formatInr(metrics.pendingUdariPaise),
                         accent = CrimsonUdari,
                         bg = CrimsonUdariContainer,
                         icon = Icons.Default.AccountBalanceWallet,
@@ -317,7 +320,6 @@ fun DashboardScreen(
             }
         }
 
-        // Quick Action Shortcuts
         item {
             Column(
                 modifier = Modifier.padding(horizontal = 16.dp),
@@ -325,26 +327,27 @@ fun DashboardScreen(
             ) {
                 Text("Quick Actions", style = MaterialTheme.typography.titleMedium)
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    ShortcutTile("Products", Icons.Default.Inventory2, onProductsClick, Modifier.weight(1f), "shortcut_products")
-                    ShortcutTile("Customers", Icons.Default.People, onCustomersClick, Modifier.weight(1f), "shortcut_customers")
-                    ShortcutTile("Udari", Icons.Default.AccountBalanceWallet, onUdariClick, Modifier.weight(1f), "shortcut_udari")
+                    ShortcutTile(s.navProducts, Icons.Default.Inventory2, onProductsClick, Modifier.weight(1f), "shortcut_products")
+                    ShortcutTile(s.inventoryTitle.substringBefore(" "), Icons.Default.Warehouse, onInventoryClick, Modifier.weight(1f), "shortcut_inventory")
+                    ShortcutTile(s.navUdari, Icons.Default.AccountBalanceWallet, onUdariClick, Modifier.weight(1f), "shortcut_udari")
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    ShortcutTile("Reports", Icons.Default.Assessment, onReportsClick, Modifier.weight(1f), "shortcut_reports")
-                    ShortcutTile("Settings", Icons.Default.Settings, onSettingsClick, Modifier.weight(1f), "shortcut_settings")
-                    ShortcutTile("Backup", Icons.Default.CloudDownload, onBackupClick, Modifier.weight(1f), "shortcut_backup")
+                if (isOwner) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        ShortcutTile(s.quickReports, Icons.Default.Assessment, onReportsClick, Modifier.weight(1f), "shortcut_reports")
+                        ShortcutTile(s.settingsTitle.substringBefore(" "), Icons.Default.Settings, onSettingsClick, Modifier.weight(1f), "shortcut_settings")
+                        ShortcutTile("Backup", Icons.Default.CloudDownload, onBackupClick, Modifier.weight(1f), "shortcut_backup")
+                    }
                 }
             }
         }
 
-        // Recent Transactions
         item {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Recent Bills", style = MaterialTheme.typography.titleMedium)
+                Text(s.recentBills, style = MaterialTheme.typography.titleMedium)
                 Text("${recentInvoices.size} total", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
@@ -361,12 +364,7 @@ fun DashboardScreen(
                     ) {
                         Icon(Icons.AutoMirrored.Filled.ReceiptLong, contentDescription = null, modifier = Modifier.size(36.dp), tint = MutedBronze)
                         Spacer(Modifier.height(8.dp))
-                        Text("No bills created yet", style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            "Tap NEW BILL / SALE above to create your first bill.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Text(s.noBillsYet, style = MaterialTheme.typography.titleSmall)
                     }
                 }
             }
@@ -375,7 +373,7 @@ fun DashboardScreen(
                 val statusColor = when (inv.paymentStatus) {
                     PaymentStatus.PAID.name -> EmeraldPaid
                     PaymentStatus.PARTIALLY_PAID.name -> AmberPartial
-                    PaymentStatus.CANCELLED.name -> MutedBronze
+                    PaymentStatus.CANCELLED.name -> CrimsonUdari
                     else -> CrimsonUdari
                 }
                 val timeStr = SimpleDateFormat("dd MMM, hh:mm a", Locale.getDefault()).format(Date(inv.createdAtMillis))
@@ -393,14 +391,14 @@ fun DashboardScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(inv.customerName, style = MaterialTheme.typography.titleSmall)
                             Text(
-                                "${inv.invoiceNumber} • $timeStr",
+                                "${inv.invoiceNumber} • $timeStr • ${if (inv.gstInvoice) "GST" else "Normal"}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                         Column(horizontalAlignment = Alignment.End) {
                             Text(
-                                BillingCalculator.formatInr(inv.grandTotal),
+                                BillingCalculator.formatInr(inv.grandTotalPaise),
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold
                             )
@@ -469,7 +467,7 @@ private fun ShortcutTile(
 ) {
     Card(
         modifier = modifier
-            .height(82.dp)
+            .heightIn(min = 82.dp)
             .testTag(tag)
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(14.dp),
@@ -482,7 +480,7 @@ private fun ShortcutTile(
         ) {
             Icon(icon, contentDescription = label, tint = ShopMaroon, modifier = Modifier.size(24.dp))
             Spacer(Modifier.height(6.dp))
-            Text(label, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+            Text(label, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }

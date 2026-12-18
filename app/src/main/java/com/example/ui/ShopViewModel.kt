@@ -1,865 +1,1045 @@
 package com.example.ui
 
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
-import com.example.data.local.SyncConflictEntity
-import com.example.data.remote.ShopRepository
+import com.example.data.ShopRepository
 import com.example.domain.BillCalculationSummary
 import com.example.domain.BillingCalculator
+import com.example.domain.PaymentSplitSummary
 import com.example.domain.PinSecurity
 import com.example.model.*
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import java.util.Calendar
 import java.util.UUID
+
+enum class NavTab { HOME, BILL, PRODUCTS, UDARI, MORE }
+enum class MoreSubScreen { HUB, BILL_HISTORY, INVENTORY, REPORTS, SETTINGS, AUDIT_LOG }
 
 data class BillingCartState(
     val items: List<CartItem> = emptyList(),
-    val selectedCustomer: Customer? = null,
-    val walkInName: String = "Walk-in Customer",
-    val walkInMobile: String = "",
-    val activeTier: PriceTier = PriceTier.RETAIL,
-    val gstInvoice: Boolean = false,
+    val priceTier: PriceTier = PriceTier.RETAIL,
+    val selectedCustomerId: String = "",
+    val customerName: String = "",
+    val customerMobile: String = "",
+    val customerGstin: String = "",
+    val autoFilledCustomer: Boolean = false,
+    val billDiscountPaise: Long = 0L,
+    val gstEnabled: Boolean = false,
     val interstate: Boolean = false,
     val taxInclusive: Boolean = false,
-    val billDiscount: Double = 0.0,
     val paymentMethod: PaymentMethod = PaymentMethod.CASH,
-    val cashInput: Double = 0.0,
-    val upiInput: Double = 0.0,
-    val upiConfirmed: Boolean = false,
-    val editingDraftId: String = "",
-    val idempotencyKey: String = UUID.randomUUID().toString()
+    val cashInputPaise: Long = 0L,
+    val upiInputPaise: Long = 0L,
+    val upiConfirmed: Boolean = false
 )
 
 data class DashboardMetrics(
-    val todaySales: Double = 0.0,
-    val todayCash: Double = 0.0,
-    val todayUpi: Double = 0.0,
-    val todayCredit: Double = 0.0,
-    val totalOutstandingUdari: Double = 0.0,
-    val billsCountToday: Int = 0
+    val todaySalesPaise: Long = 0L,
+    val cashCollectedPaise: Long = 0L,
+    val upiCollectedPaise: Long = 0L,
+    val creditGivenPaise: Long = 0L,
+    val gstCollectedPaise: Long = 0L,
+    val pendingUdariPaise: Long = 0L,
+    val lowStockProducts: List<Product> = emptyList(),
+    val todayInvoiceCount: Int = 0
+)
+
+data class ShopUiMessage(
+    val id: Long = System.nanoTime(),
+    val text: String,
+    val isError: Boolean = false
 )
 
 class ShopViewModel(
-    private val repository: ShopRepository,
-    val currentUserId: String
+    private val repo: ShopRepository
 ) : ViewModel() {
 
-    private val _userProfile = MutableStateFlow<UiState<UserProfile?>>(UiState.Loading)
-    val userProfile: StateFlow<UiState<UserProfile?>> = _userProfile.asStateFlow()
+    private val _sessionState = MutableStateFlow<PosSessionState>(PosSessionState.Loading)
+    val sessionState: StateFlow<PosSessionState> = _sessionState.asStateFlow()
 
-    private val _pinUnlocked = MutableStateFlow(false)
-    val pinUnlocked: StateFlow<Boolean> = _pinUnlocked.asStateFlow()
+    private val _selectedTab = MutableStateFlow(NavTab.HOME)
+    val selectedTab: StateFlow<NavTab> = _selectedTab.asStateFlow()
 
-    private val _statusBanner = MutableStateFlow<String?>(null)
-    val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
+    private val _moreSubScreen = MutableStateFlow(MoreSubScreen.HUB)
+    val moreSubScreen: StateFlow<MoreSubScreen> = _moreSubScreen.asStateFlow()
 
-    private val _workspace = MutableStateFlow<ShopWorkspace?>(null)
-    val workspace: StateFlow<ShopWorkspace?> = _workspace.asStateFlow()
+    private val _message = MutableStateFlow<ShopUiMessage?>(null)
+    val message: StateFlow<ShopUiMessage?> = _message.asStateFlow()
+
+    private val _lastCreatedInvoice = MutableStateFlow<Invoice?>(null)
+    val lastCreatedInvoice: StateFlow<Invoice?> = _lastCreatedInvoice.asStateFlow()
 
     private val _cart = MutableStateFlow(BillingCartState())
     val cart: StateFlow<BillingCartState> = _cart.asStateFlow()
 
-    private val _lastFinalizedInvoice = MutableStateFlow<Invoice?>(null)
-    val lastFinalizedInvoice: StateFlow<Invoice?> = _lastFinalizedInvoice.asStateFlow()
+    private val _isSavingBill = MutableStateFlow(false)
+    val isSavingBill: StateFlow<Boolean> = _isSavingBill.asStateFlow()
 
-    private val _isSyncing = MutableStateFlow(false)
-    val isSyncing: StateFlow<Boolean> = _isSyncing.asStateFlow()
+    private val _lastInteractionMillis = MutableStateFlow(System.currentTimeMillis())
 
-    val activeShopId: StateFlow<String> = repository.activeShopIdFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), "")
+    private val _scannedBarcodeEvent = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    val scannedBarcodeEvent: SharedFlow<String> = _scannedBarcodeEvent.asSharedFlow()
 
-    val deviceCode: StateFlow<String> = repository.deviceCodeFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), "D1")
+    private var pendingBillIdempotencyKey: String = UUID.randomUUID().toString()
+    private var initialBootstrapDone = false
 
-    val lastBackupMillis: StateFlow<Long> = repository.lastBackupMillisFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), 0L)
+    val settings: StateFlow<ShopSettings> = repo.observeSettings()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ShopSettings())
 
-    val shopQrUri: StateFlow<String> = repository.shopQrUriFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), "")
+    val uiLanguage: StateFlow<AppLanguage> = combine(repo.uiLanguageFlow, settings) { prefLang, s ->
+        safeEnum(prefLang.ifBlank { s.uiLanguage }, AppLanguage.ENGLISH)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppLanguage.ENGLISH)
 
-    val scannedUpiInfo: StateFlow<Pair<String, String>> = repository.scannedUpiInfoFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), "" to "")
+    val deviceCode: StateFlow<String> = repo.deviceCodeFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DeviceCode.D1.name)
 
-    val productImages: StateFlow<Map<String, String>> = repository.productImagesFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyMap())
+    val lastBackupMillis: StateFlow<Long> = repo.lastBackupMillisFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0L)
 
-    @OptIn(ExperimentalCoroutinesApi::class)
-    val settings: StateFlow<ShopSettings> = activeShopId.flatMapLatest { shopId ->
-        if (shopId.isBlank()) flowOf(ShopSettings()) else repository.observeSettings(shopId)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), ShopSettings())
+    val shopQrUri: StateFlow<String> = repo.shopQrUriFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
 
-    val resolvedUpiInfo: StateFlow<Pair<String, String>> = combine(settings, scannedUpiInfo) { s, localUpi ->
-        val upiId = s.ownerUpiId.ifBlank { localUpi.first }
-        val upiName = if (s.ownerUpiId.isNotBlank()) s.ownerUpiName.ifBlank { s.shopNameEn }
-        else localUpi.second.ifBlank { s.ownerUpiName.ifBlank { s.shopNameEn } }
-        upiId to upiName
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), "" to "Shree Sai Steels and Gifts")
+    val scannedUpiInfo: StateFlow<Pair<String, String>> = repo.scannedUpiInfoFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "" to "")
 
-    @OptIn(ExperimentalCoroutinesApi::class)
-    val categories: StateFlow<List<Category>> = activeShopId.flatMapLatest { shopId ->
-        if (shopId.isBlank()) flowOf(emptyList()) else repository.observeCategories(shopId)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+    val productImages: StateFlow<Map<String, String>> = repo.productImagesFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
-    @OptIn(ExperimentalCoroutinesApi::class)
-    val subcategories: StateFlow<List<Subcategory>> = activeShopId.flatMapLatest { shopId ->
-        if (shopId.isBlank()) flowOf(emptyList()) else repository.observeSubcategories(shopId)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+    val categories: StateFlow<List<Category>> = repo.observeCategories()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    @OptIn(ExperimentalCoroutinesApi::class)
-    val products: StateFlow<List<Product>> = activeShopId.flatMapLatest { shopId ->
-        if (shopId.isBlank()) flowOf(emptyList()) else repository.observeProducts(shopId)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+    val subcategories: StateFlow<List<Subcategory>> = repo.observeSubcategories()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    @OptIn(ExperimentalCoroutinesApi::class)
-    val customers: StateFlow<List<Customer>> = activeShopId.flatMapLatest { shopId ->
-        if (shopId.isBlank()) flowOf(emptyList()) else repository.observeCustomers(shopId)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+    val products: StateFlow<List<Product>> = repo.observeProducts()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    @OptIn(ExperimentalCoroutinesApi::class)
-    val invoices: StateFlow<List<Invoice>> = activeShopId.flatMapLatest { shopId ->
-        if (shopId.isBlank()) flowOf(emptyList()) else repository.observeInvoices(shopId)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+    val customers: StateFlow<List<Customer>> = repo.observeCustomers()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    @OptIn(ExperimentalCoroutinesApi::class)
-    val payments: StateFlow<List<PaymentRecord>> = activeShopId.flatMapLatest { shopId ->
-        if (shopId.isBlank()) flowOf(emptyList()) else repository.observePayments(shopId)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+    val invoices: StateFlow<List<Invoice>> = repo.observeInvoices()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    @OptIn(ExperimentalCoroutinesApi::class)
-    val udariLedger: StateFlow<List<UdariEntry>> = activeShopId.flatMapLatest { shopId ->
-        if (shopId.isBlank()) flowOf(emptyList()) else repository.observeUdariLedger(shopId)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+    val payments: StateFlow<List<PaymentRecord>> = repo.observePayments()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    @OptIn(ExperimentalCoroutinesApi::class)
-    val stockAdjustments: StateFlow<List<StockAdjustment>> = activeShopId.flatMapLatest { shopId ->
-        if (shopId.isBlank()) flowOf(emptyList()) else repository.observeStockAdjustments(shopId)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+    val udariLedger: StateFlow<List<UdariEntry>> = repo.observeUdariLedger()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    @OptIn(ExperimentalCoroutinesApi::class)
-    val auditLogs: StateFlow<List<AuditLogEntry>> = activeShopId.flatMapLatest { shopId ->
-        if (shopId.isBlank()) flowOf(emptyList()) else repository.observeAuditLogs(shopId)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+    val stockAdjustments: StateFlow<List<StockAdjustment>> = repo.observeStockAdjustments()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    @OptIn(ExperimentalCoroutinesApi::class)
-    val pendingOutboxCount: StateFlow<Int> = activeShopId.flatMapLatest { shopId ->
-        if (shopId.isBlank()) flowOf(0) else repository.observeOutboxCount(shopId)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), 0)
+    val auditLogs: StateFlow<List<AuditLogEntry>> = repo.observeAuditLogs()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    @OptIn(ExperimentalCoroutinesApi::class)
-    val syncConflicts: StateFlow<List<SyncConflictEntity>> = activeShopId.flatMapLatest { shopId ->
-        if (shopId.isBlank()) flowOf(emptyList()) else repository.observeConflicts(shopId)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+    val currentRole: StateFlow<UserRole> = sessionState.map { st ->
+        if (st is PosSessionState.Unlocked) st.role else UserRole.STAFF
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UserRole.STAFF)
 
-    val dashboardMetrics: StateFlow<DashboardMetrics> = combine(invoices, customers, payments) { invList, custList, payList ->
-        val cal = java.util.Calendar.getInstance().apply {
-            set(java.util.Calendar.HOUR_OF_DAY, 0)
-            set(java.util.Calendar.MINUTE, 0)
-            set(java.util.Calendar.SECOND, 0)
-            set(java.util.Calendar.MILLISECOND, 0)
-        }
-        val todayStart = cal.timeInMillis
-        val activeTodayInvoices = invList.filter {
-            !it.draft &&
-                it.paymentStatus != PaymentStatus.CANCELLED.name &&
-                it.createdAtMillis >= todayStart
-        }
-        val todayPayments = payList.filter { it.createdAtMillis >= todayStart }
-        val todayCash = todayPayments.filter { it.method == "CASH" }.sumOf { it.amount }
-        val todayUpi = todayPayments.filter { it.method == "UPI" }.sumOf { it.amount }
-        val todayCredit = activeTodayInvoices.sumOf { it.balanceAmount }
-        val totalSales = activeTodayInvoices.sumOf { it.grandTotal }
-        val totalUdari = custList.sumOf { it.outstandingUdari }
+    val isOwner: Boolean
+        get() = (_sessionState.value as? PosSessionState.Unlocked)?.role == UserRole.OWNER
 
-        DashboardMetrics(
-            todaySales = totalSales,
-            todayCash = todayCash,
-            todayUpi = todayUpi,
-            todayCredit = todayCredit,
-            totalOutstandingUdari = totalUdari,
-            billsCountToday = activeTodayInvoices.size
-        )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), DashboardMetrics())
-
-    val frequentProducts: StateFlow<List<Product>> = combine(products, invoices) { prodList, invList ->
-        val activeProds = prodList.filter { it.active }
-        val freqMap = mutableMapOf<String, Int>()
-        invList.asSequence()
-            .filter { !it.draft && it.paymentStatus != PaymentStatus.CANCELLED.name }
-            .take(150)
-            .forEach { inv ->
-                inv.items.forEach { line ->
-                    freqMap[line.productId] = (freqMap[line.productId] ?: 0) + 1
-                }
-            }
-        activeProds
-            .sortedWith(compareByDescending<Product> { freqMap[it.id] ?: 0 }.thenBy { it.name })
-            .take(8)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
-
-    val cartCalculation: StateFlow<BillCalculationSummary> = combine(_cart, settings) { c, s ->
+    val billSummary: StateFlow<BillCalculationSummary> = combine(_cart, settings) { c, s ->
         val rounding = safeEnum(s.roundingMode, RoundingMode.NEAREST_RUPEE)
         BillingCalculator.calculateLineAndBill(
             cartItems = c.items,
-            billDiscount = c.billDiscount,
-            gstEnabled = c.gstInvoice,
+            billDiscountPaise = c.billDiscountPaise,
+            gstEnabled = c.gstEnabled,
             interstate = c.interstate,
             taxInclusive = c.taxInclusive,
             roundingMode = rounding
         )
     }.stateIn(
         viewModelScope,
-        SharingStarted.WhileSubscribed(5000L),
-        BillingCalculator.calculateLineAndBill(emptyList(), 0.0, false, false, false, RoundingMode.NEAREST_RUPEE)
+        SharingStarted.WhileSubscribed(5000),
+        BillCalculationSummary(emptyList(), 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L)
     )
 
-    val isOwner: Boolean
-        get() {
-            val profile = (_userProfile.value as? UiState.Success)?.data
-            val wsOwner = _workspace.value?.ownerUid
-            return if (wsOwner != null && wsOwner.isNotBlank()) {
-                wsOwner == currentUserId
-            } else {
-                profile?.role != UserRole.STAFF.name
-            }
+    val paymentSummary: StateFlow<PaymentSplitSummary> = combine(_cart, billSummary) { c, sum ->
+        BillingCalculator.calculatePayments(
+            grandTotalPaise = sum.grandTotalPaise,
+            selectedMethod = c.paymentMethod,
+            cashInputPaise = c.cashInputPaise,
+            upiInputPaise = c.upiInputPaise,
+            upiConfirmed = c.upiConfirmed
+        )
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        PaymentSplitSummary(0L, 0L, 0L, 0L, PaymentMethod.CASH, PaymentStatus.PAID)
+    )
+
+    val dashboardMetrics: StateFlow<DashboardMetrics> = combine(invoices, payments, customers, products) { invs, pays, custs, prods ->
+        val startOfDay = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+
+        val todayInvs = invs.filter {
+            !it.draft && it.paymentStatus != PaymentStatus.CANCELLED.name && it.createdAtMillis >= startOfDay
         }
+        val todayPays = pays.filter { it.createdAtMillis >= startOfDay }
+        val cashCollected = todayPays.filter { it.method.equals("CASH", true) }.sumOf { it.amountPaise }.coerceAtLeast(0L)
+        val upiCollected = todayPays.filter { it.method.equals("UPI", true) && it.upiConfirmed }.sumOf { it.amountPaise }.coerceAtLeast(0L)
+        val creditGiven = todayInvs.sumOf { it.balanceAmountPaise }
+        val gstTotal = todayInvs.sumOf { it.cgstTotalPaise + it.sgstTotalPaise + it.igstTotalPaise }
+        val pendingUdari = custs.sumOf { it.outstandingUdariPaise }
+        val lowStock = prods.filter { it.active && it.trackStock && it.currentStock <= it.lowStockThreshold }
+            .sortedBy { it.currentStock }
+
+        DashboardMetrics(
+            todaySalesPaise = todayInvs.sumOf { it.grandTotalPaise },
+            cashCollectedPaise = cashCollected,
+            upiCollectedPaise = upiCollected,
+            creditGivenPaise = creditGiven,
+            gstCollectedPaise = gstTotal,
+            pendingUdariPaise = pendingUdari,
+            lowStockProducts = lowStock,
+            todayInvoiceCount = todayInvs.size
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DashboardMetrics())
 
     init {
-        loadSession()
-    }
-
-    fun loadSession() {
         viewModelScope.launch {
-            _userProfile.value = UiState.Loading
-            val res = repository.loadOrBootstrapUserProfile()
-            res.onSuccess { profile ->
-                _userProfile.value = UiState.Success(profile)
-                if (profile != null && profile.activeShopId.isNotBlank()) {
-                    startSyncForShop(profile.activeShopId, profile.role == UserRole.OWNER.name)
-                }
-            }.onFailure { err ->
-                _userProfile.value = UiState.Error(err.localizedMessage ?: "Failed to load shop profile")
+            val s = repo.ensureLocalShopBootstrapped()
+            initialBootstrapDone = true
+            _cart.update { it.copy(gstEnabled = s.defaultGstEnabled) }
+            val hasOwnerPin = s.ownerPinHash.isNotBlank() && s.ownerPinSalt.isNotBlank()
+            val hasStaffPin = s.staffPinHash.isNotBlank() && s.staffPinSalt.isNotBlank()
+            _sessionState.value = if (!hasOwnerPin) {
+                PosSessionState.OwnerPinSetup
+            } else {
+                PosSessionState.Locked(hasStaffPin = hasStaffPin)
             }
         }
     }
 
-    private fun startSyncForShop(shopId: String, ownerFlag: Boolean) {
+    // --- Session & PIN Security ---
+
+    fun recordUserInteraction() {
+        _lastInteractionMillis.value = System.currentTimeMillis()
+    }
+
+    fun checkInactivityLock() {
+        if (!initialBootstrapDone) return
+        val current = _sessionState.value
+        if (current !is PosSessionState.Unlocked) return
+        val timeoutMinutes = settings.value.autoLockMinutes
+        if (timeoutMinutes <= 0) return
+        val elapsedMs = System.currentTimeMillis() - _lastInteractionMillis.value
+        if (elapsedMs >= timeoutMinutes * 60_000L) {
+            lockSession("Locked after $timeoutMinutes min inactivity")
+        }
+    }
+
+    fun setupOwnerPin(ownerPin: String, confirmPin: String, staffPin: String) {
+        val cleanOwner = ownerPin.trim()
+        val cleanConfirm = confirmPin.trim()
+        val cleanStaff = staffPin.trim()
+
+        if (cleanOwner.length !in 4..6 || !cleanOwner.all(Char::isDigit)) {
+            postMessage("Owner PIN must be 4 to 6 digits", isError = true)
+            return
+        }
+        if (cleanOwner != cleanConfirm) {
+            postMessage("Owner PINs do not match", isError = true)
+            return
+        }
+        if (cleanStaff.isNotEmpty()) {
+            if (cleanStaff.length !in 4..6 || !cleanStaff.all(Char::isDigit)) {
+                postMessage("Staff PIN must be 4 to 6 digits", isError = true)
+                return
+            }
+            if (cleanStaff == cleanOwner) {
+                postMessage("Staff PIN must be different from Owner PIN", isError = true)
+                return
+            }
+        }
+
         viewModelScope.launch {
-            val ws = repository.observeWorkspaceInfo(shopId).getOrNull()
-            _workspace.value = ws
-            val resolvedIsOwner = if (ws != null && ws.ownerUid.isNotBlank()) ws.ownerUid == currentUserId else ownerFlag
-            repository.startRealtimeSync(viewModelScope, shopId, resolvedIsOwner)
-            val s = settings.first()
-            if (s.pinHash.isBlank()) {
-                _pinUnlocked.value = true
+            val ownerSalt = PinSecurity.generateSalt()
+            val ownerHash = PinSecurity.hashPin(cleanOwner, ownerSalt)
+            val staffSalt = if (cleanStaff.isNotEmpty()) PinSecurity.generateSalt() else ""
+            val staffHash = if (cleanStaff.isNotEmpty()) PinSecurity.hashPin(cleanStaff, staffSalt) else ""
+            val updated = settings.value.copy(
+                ownerPinHash = ownerHash,
+                ownerPinSalt = ownerSalt,
+                staffPinHash = staffHash,
+                staffPinSalt = staffSalt
+            )
+            repo.saveSettings(updated).onSuccess {
+                _lastInteractionMillis.value = System.currentTimeMillis()
+                _sessionState.value = PosSessionState.Unlocked(UserRole.OWNER)
+                postMessage("Owner PIN saved. POS unlocked.")
+            }.onFailure {
+                postMessage(it.message ?: "Failed to save PIN", isError = true)
             }
         }
     }
 
-    fun createShopWorkspace(deviceCode: DeviceCode, initialPin: String) {
-        viewModelScope.launch {
-            _userProfile.value = UiState.Loading
-            repository.createShopWorkspace(deviceCode, initialPin)
-                .onSuccess { profile ->
-                    _userProfile.value = UiState.Success(profile)
-                    _pinUnlocked.value = true
-                    _cart.update { it.copy(gstInvoice = false) }
-                    startSyncForShop(profile.activeShopId, true)
-                    _statusBanner.value = "Shop workspace ready!"
-                }
-                .onFailure { err ->
-                    _userProfile.value = UiState.Error(err.localizedMessage ?: "Could not create shop")
-                }
-        }
-    }
-
-    fun joinShopByCode(code: String, deviceCode: DeviceCode) {
-        viewModelScope.launch {
-            _userProfile.value = UiState.Loading
-            repository.joinShopByCode(code, deviceCode)
-                .onSuccess { profile ->
-                    _userProfile.value = UiState.Success(profile)
-                    _pinUnlocked.value = true
-                    startSyncForShop(profile.activeShopId, profile.role == UserRole.OWNER.name)
-                    _statusBanner.value = "Connected to shop workspace!"
-                }
-                .onFailure { err ->
-                    _userProfile.value = UiState.Error(err.localizedMessage ?: "Invalid join code")
-                }
-        }
-    }
-
-    fun unlockWithPin(pinInput: String): Boolean {
+    fun unlockWithPin(pin: String) {
+        val clean = pin.trim()
         val s = settings.value
-        if (s.pinHash.isBlank()) {
-            _pinUnlocked.value = true
-            return true
+        val ownerOk = PinSecurity.verifyPin(clean, s.ownerPinSalt, s.ownerPinHash)
+        if (ownerOk) {
+            _lastInteractionMillis.value = System.currentTimeMillis()
+            _sessionState.value = PosSessionState.Unlocked(UserRole.OWNER)
+            postMessage("Unlocked as Owner")
+            return
         }
-        val ok = PinSecurity.verifyPin(pinInput, s.pinSalt, s.pinHash)
-        if (ok) _pinUnlocked.value = true
-        return ok
-    }
-
-    fun lockSession() {
-        if (settings.value.pinHash.isNotBlank()) {
-            _pinUnlocked.value = false
+        val hasStaffPin = s.staffPinHash.isNotBlank() && s.staffPinSalt.isNotBlank()
+        if (hasStaffPin && PinSecurity.verifyPin(clean, s.staffPinSalt, s.staffPinHash)) {
+            _lastInteractionMillis.value = System.currentTimeMillis()
+            _sessionState.value = PosSessionState.Unlocked(UserRole.STAFF)
+            if (_moreSubScreen.value == MoreSubScreen.REPORTS || _moreSubScreen.value == MoreSubScreen.SETTINGS) {
+                _moreSubScreen.value = MoreSubScreen.HUB
+            }
+            postMessage("Unlocked as Staff")
+            return
         }
+        postMessage("Incorrect PIN. Please try again.", isError = true)
     }
 
-    fun clearBanner() {
-        _statusBanner.value = null
+    fun lockSession(notice: String? = null) {
+        val s = settings.value
+        val hasOwnerPin = s.ownerPinHash.isNotBlank() && s.ownerPinSalt.isNotBlank()
+        if (!hasOwnerPin) {
+            _sessionState.value = PosSessionState.OwnerPinSetup
+            return
+        }
+        val hasStaffPin = s.staffPinHash.isNotBlank() && s.staffPinSalt.isNotBlank()
+        _sessionState.value = PosSessionState.Locked(hasStaffPin = hasStaffPin)
+        if (!notice.isNullOrBlank()) postMessage(notice)
     }
 
-    fun triggerManualSync() {
-        val shopId = activeShopId.value
-        if (shopId.isBlank()) return
+    fun updateOwnerPin(currentPin: String, newPin: String, confirmPin: String) {
+        if (!requireOwner("change Owner PIN")) return
+        val s = settings.value
+        if (!PinSecurity.verifyPin(currentPin.trim(), s.ownerPinSalt, s.ownerPinHash)) {
+            postMessage("Current Owner PIN is incorrect", isError = true)
+            return
+        }
+        val clean = newPin.trim()
+        if (clean.length !in 4..6 || !clean.all(Char::isDigit)) {
+            postMessage("New PIN must be 4 to 6 digits", isError = true)
+            return
+        }
+        if (clean != confirmPin.trim()) {
+            postMessage("New PINs do not match", isError = true)
+            return
+        }
+        if (s.staffPinHash.isNotBlank() && PinSecurity.verifyPin(clean, s.staffPinSalt, s.staffPinHash)) {
+            postMessage("Owner PIN cannot match Staff PIN", isError = true)
+            return
+        }
         viewModelScope.launch {
-            _isSyncing.value = true
-            repository.flushOutbox(shopId)
-                .onSuccess { count ->
-                    _statusBanner.value = if (count > 0) "Synced $count pending changes" else "All data up to date"
-                }
-                .onFailure { err ->
-                    _statusBanner.value = "Offline — queued for sync (${err.localizedMessage ?: "retry later"})"
-                }
-            _isSyncing.value = false
+            val salt = PinSecurity.generateSalt()
+            val hash = PinSecurity.hashPin(clean, salt)
+            repo.saveSettings(s.copy(ownerPinHash = hash, ownerPinSalt = salt)).onSuccess {
+                postMessage("Owner PIN updated")
+            }
         }
     }
 
-    // --- BILLING CART OPERATIONS ---
+    fun updateStaffPin(newStaffPin: String) {
+        if (!requireOwner("manage Staff PIN")) return
+        val s = settings.value
+        val clean = newStaffPin.trim()
+        if (clean.isEmpty()) {
+            viewModelScope.launch {
+                repo.saveSettings(s.copy(staffPinHash = "", staffPinSalt = "")).onSuccess {
+                    postMessage("Staff PIN cleared (Owner PIN only)")
+                }
+            }
+            return
+        }
+        if (clean.length !in 4..6 || !clean.all(Char::isDigit)) {
+            postMessage("Staff PIN must be 4 to 6 digits", isError = true)
+            return
+        }
+        if (PinSecurity.verifyPin(clean, s.ownerPinSalt, s.ownerPinHash)) {
+            postMessage("Staff PIN must differ from Owner PIN", isError = true)
+            return
+        }
+        viewModelScope.launch {
+            val salt = PinSecurity.generateSalt()
+            val hash = PinSecurity.hashPin(clean, salt)
+            repo.saveSettings(s.copy(staffPinHash = hash, staffPinSalt = salt)).onSuccess {
+                postMessage("Staff PIN updated")
+            }
+        }
+    }
+
+    fun setUiLanguage(lang: AppLanguage) {
+        recordUserInteraction()
+        viewModelScope.launch {
+            repo.setUiLanguage(lang)
+        }
+    }
+
+    fun toggleUiLanguage() {
+        val next = if (uiLanguage.value == AppLanguage.ENGLISH) AppLanguage.KANNADA else AppLanguage.ENGLISH
+        setUiLanguage(next)
+    }
+
+    fun postMessage(text: String, isError: Boolean = false) {
+        _message.value = ShopUiMessage(text = text, isError = isError)
+    }
+
+    fun clearMessage() {
+        _message.value = null
+    }
+
+    fun dismissInvoiceDialog() {
+        _lastCreatedInvoice.value = null
+    }
+
+    fun selectTab(tab: NavTab) {
+        recordUserInteraction()
+        _selectedTab.value = tab
+        if (tab == NavTab.MORE) _moreSubScreen.value = MoreSubScreen.HUB
+    }
+
+    fun openMoreSubScreen(sub: MoreSubScreen) {
+        recordUserInteraction()
+        if ((sub == MoreSubScreen.REPORTS || sub == MoreSubScreen.SETTINGS || sub == MoreSubScreen.AUDIT_LOG) && !isOwner) {
+            postMessage("Owner PIN required for this section", isError = true)
+            return
+        }
+        _selectedTab.value = NavTab.MORE
+        _moreSubScreen.value = sub
+    }
+
+    fun forwardHardwareBarcode(rawBarcode: String) {
+        val code = rawBarcode.trim()
+        if (code.length < 3) return
+        recordUserInteraction()
+        if (_selectedTab.value != NavTab.BILL) {
+            _selectedTab.value = NavTab.BILL
+        }
+        _scannedBarcodeEvent.tryEmit(code)
+    }
+
+    // --- Cart & Billing ---
+
+    fun setPriceTier(tier: PriceTier) {
+        recordUserInteraction()
+        _cart.update { state ->
+            val repriced = state.items.map { ci ->
+                ci.copy(unitRatePaise = ci.product.rateForTierPaise(tier, ci.variantId))
+            }
+            state.copy(priceTier = tier, items = repriced)
+        }
+    }
 
     fun addOrUpdateCartItem(
         product: Product,
         quantity: Double,
-        itemDiscount: Double = 0.0,
-        variantId: String = "",
-        variantName: String = "",
+        customRatePaise: Long? = null,
+        discountPaise: Long = 0L,
+        variant: ProductVariant? = null,
         weightEntriesKg: List<Double> = emptyList(),
-        tareWeightKg: Double = 0.0
+        tareWeightKg: Double = 0.0,
+        serialNumber: String = ""
     ) {
-        if (quantity <= 0.0) return
-        _cart.update { cur ->
-            val cleanVariantId = variantId.trim()
-            val matchedVar = product.findVariant(cleanVariantId)
-            val resolvedVariantName = variantName.ifBlank { matchedVar?.name.orEmpty() }
-            val rate = product.rateForTier(cur.activeTier, cleanVariantId)
-            val targetKey = "${product.id}::$cleanVariantId"
-            val existingIdx = cur.items.indexOfFirst { it.lineKey == targetKey }
-            val updated = cur.items.toMutableList()
-            val newItem = CartItem(
-                product = product,
-                quantity = quantity,
-                unitRate = rate,
-                itemDiscount = itemDiscount,
-                variantId = cleanVariantId,
-                variantName = resolvedVariantName,
-                weightEntriesKg = weightEntriesKg,
-                tareWeightKg = tareWeightKg.coerceAtLeast(0.0)
-            )
-            if (existingIdx >= 0) {
-                updated[existingIdx] = newItem
-            } else {
-                updated.add(newItem)
+        recordUserInteraction()
+        val safeQty = BillingCalculator.roundQty(quantity, 3)
+        if (safeQty <= 0.0) {
+            postMessage("Quantity / weight must be greater than 0", isError = true)
+            return
+        }
+        val activeRole = currentRole.value
+        val vId = variant?.id.orEmpty()
+        val vName = variant?.name.orEmpty()
+        val defaultRate = variant?.rateForTierPaise(_cart.value.priceTier)
+            ?: product.rateForTierPaise(_cart.value.priceTier)
+        // Staff cannot override the product rate during billing
+        val ratePaise = if (activeRole == UserRole.OWNER && customRatePaise != null && customRatePaise > 0L) {
+            customRatePaise
+        } else {
+            defaultRate
+        }
+        if (ratePaise <= 0L) {
+            postMessage("Set a valid rate for ${product.name} first", isError = true)
+            return
+        }
+
+        // Check staff max item discount %
+        val lineGrossPaise = BillingCalculator.lineGrossPaise(safeQty, ratePaise)
+        val safeDiscPaise = discountPaise.coerceIn(0L, lineGrossPaise)
+        if (activeRole != UserRole.OWNER && safeDiscPaise > 0L) {
+            val maxAllowed = BillingCalculator.maxDiscountAllowedPaise(lineGrossPaise, settings.value.maxStaffDiscountPercent)
+            if (safeDiscPaise > maxAllowed) {
+                postMessage(
+                    "Staff discount cannot exceed ${settings.value.maxStaffDiscountPercent}% (${BillingCalculator.formatInr(maxAllowed)})",
+                    isError = true
+                )
+                return
             }
-            cur.copy(items = updated)
+        }
+
+        val cleanSerial = serialNumber.trim()
+        val cleanEntries = weightEntriesKg.filter { it > 0.0001 }.map { BillingCalculator.roundQty(it, 3) }
+        val cleanTare = BillingCalculator.roundQty(tareWeightKg.coerceAtLeast(0.0), 3)
+        val lineKey = "${product.id}::$vId::$cleanSerial"
+
+        _cart.update { state ->
+            val idx = state.items.indexOfFirst { it.lineKey == lineKey }
+            val newItems = state.items.toMutableList()
+            val item = CartItem(
+                product = product,
+                quantity = safeQty,
+                unitRatePaise = ratePaise,
+                itemDiscountPaise = safeDiscPaise,
+                variantId = vId,
+                variantName = vName,
+                weightEntriesKg = cleanEntries,
+                tareWeightKg = cleanTare,
+                serialNumber = cleanSerial
+            )
+            if (idx >= 0) newItems[idx] = item else newItems.add(item)
+            state.copy(items = newItems)
         }
     }
 
     fun removeCartItem(lineKey: String) {
-        _cart.update { cur ->
-            cur.copy(items = cur.items.filterNot { it.lineKey == lineKey || it.product.id == lineKey })
-        }
+        recordUserInteraction()
+        _cart.update { state -> state.copy(items = state.items.filterNot { it.lineKey == lineKey }) }
     }
 
-    fun selectCustomerForBill(customer: Customer?) {
-        _cart.update { cur ->
-            val newTier = if (customer != null) safeEnum(customer.priceTier, PriceTier.RETAIL) else cur.activeTier
-            val repriced = cur.items.map { item ->
-                item.copy(unitRate = item.product.rateForTier(newTier, item.variantId))
+    fun clearCart() {
+        recordUserInteraction()
+        pendingBillIdempotencyKey = UUID.randomUUID().toString()
+        _cart.value = BillingCartState(gstEnabled = settings.value.defaultGstEnabled)
+    }
+
+    fun updateCartCustomer(customer: Customer?) {
+        recordUserInteraction()
+        if (customer == null) {
+            _cart.update {
+                it.copy(selectedCustomerId = "", customerName = "", customerMobile = "", autoFilledCustomer = false)
             }
-            cur.copy(
-                selectedCustomer = customer,
-                walkInName = customer?.name ?: "Walk-in Customer",
-                walkInMobile = customer?.mobile ?: "",
-                activeTier = newTier,
-                items = repriced
-            )
-        }
-    }
-
-    fun setPriceTier(tier: PriceTier) {
-        _cart.update { cur ->
-            val repriced = cur.items.map { item ->
-                item.copy(unitRate = item.product.rateForTier(tier, item.variantId))
+        } else {
+            val tier = safeEnum(customer.priceTier, PriceTier.RETAIL)
+            _cart.update { state ->
+                val repriced = state.items.map { ci ->
+                    ci.copy(unitRatePaise = ci.product.rateForTierPaise(tier, ci.variantId))
+                }
+                state.copy(
+                    selectedCustomerId = customer.id,
+                    customerName = customer.name,
+                    customerMobile = customer.mobile,
+                    priceTier = tier,
+                    items = repriced,
+                    autoFilledCustomer = true
+                )
             }
-            cur.copy(activeTier = tier, items = repriced)
         }
     }
 
-    fun setWalkInDetails(name: String, mobile: String) {
-        _cart.update { it.copy(walkInName = name, walkInMobile = mobile) }
+    fun updateCustomerNameInput(name: String) {
+        recordUserInteraction()
+        _cart.update { it.copy(customerName = name, autoFilledCustomer = false) }
     }
 
-    fun setBillTaxConfig(gstInvoice: Boolean, interstate: Boolean, taxInclusive: Boolean) {
-        _cart.update { it.copy(gstInvoice = gstInvoice, interstate = interstate, taxInclusive = taxInclusive) }
+    fun updateCustomerMobileInput(mobile: String) {
+        recordUserInteraction()
+        _cart.update { it.copy(customerMobile = mobile) }
+        val digits = mobile.filter(Char::isDigit)
+        if (digits.length >= 10) {
+            viewModelScope.launch {
+                val found = repo.findCustomerByMobile(digits)
+                if (found != null) {
+                    _cart.update { cur ->
+                        if (cur.customerMobile.filter(Char::isDigit) == digits) {
+                            cur.copy(
+                                selectedCustomerId = found.id,
+                                customerName = found.name,
+                                autoFilledCustomer = true
+                            )
+                        } else cur
+                    }
+                }
+            }
+        }
     }
 
-    fun setBillDiscount(discount: Double) {
-        _cart.update { it.copy(billDiscount = discount.coerceAtLeast(0.0)) }
+    fun updateCustomerGstin(gstin: String) {
+        recordUserInteraction()
+        _cart.update { it.copy(customerGstin = gstin.uppercase()) }
     }
 
-    fun setPaymentInputs(
+    fun updateBillDiscountPaise(discountPaise: Long) {
+        recordUserInteraction()
+        _cart.update { it.copy(billDiscountPaise = discountPaise.coerceAtLeast(0L)) }
+    }
+
+    fun updateTaxOptions(gstEnabled: Boolean, interstate: Boolean, taxInclusive: Boolean) {
+        recordUserInteraction()
+        _cart.update {
+            it.copy(gstEnabled = gstEnabled, interstate = interstate, taxInclusive = taxInclusive)
+        }
+    }
+
+    fun updatePaymentInputs(
         method: PaymentMethod,
-        cashInput: Double? = null,
-        upiInput: Double? = null,
-        upiConfirmed: Boolean? = null
+        cashPaise: Long,
+        upiPaise: Long,
+        upiConfirmed: Boolean
     ) {
-        _cart.update { cur ->
-            cur.copy(
+        recordUserInteraction()
+        _cart.update {
+            it.copy(
                 paymentMethod = method,
-                cashInput = cashInput ?: cur.cashInput,
-                upiInput = upiInput ?: cur.upiInput,
-                upiConfirmed = upiConfirmed ?: cur.upiConfirmed
+                cashInputPaise = cashPaise.coerceAtLeast(0L),
+                upiInputPaise = upiPaise.coerceAtLeast(0L),
+                upiConfirmed = upiConfirmed
             )
         }
     }
 
-    fun loadDraftIntoCart(draft: Invoice) {
-        val currentProds = products.value
-        val restoredItems = draft.items.mapNotNull { line ->
-            val prod = currentProds.firstOrNull { it.id == line.productId } ?: Product(
-                id = line.productId,
-                name = line.productName,
-                kannadaName = line.kannadaName,
-                categoryName = line.categoryName,
-                unit = line.unit,
-                retailRate = line.rate,
-                hsnCode = line.hsnCode,
-                gstRate = line.gstRate
+    /**
+     * Save bill explicitly as Normal Bill (`gstInvoice = false`) or GST Bill (`gstInvoice = true`),
+     * matching the two required save buttons on every bill.
+     */
+    fun finalizeBill(gstInvoice: Boolean, asDraft: Boolean = false) {
+        recordUserInteraction()
+        if (_isSavingBill.value) return
+        val currentCart = _cart.value
+        if (currentCart.items.isEmpty()) {
+            postMessage("Add at least one item to the bill", isError = true)
+            return
+        }
+
+        val rounding = safeEnum(settings.value.roundingMode, RoundingMode.NEAREST_RUPEE)
+        val summary = BillingCalculator.calculateLineAndBill(
+            cartItems = currentCart.items,
+            billDiscountPaise = currentCart.billDiscountPaise,
+            gstEnabled = gstInvoice,
+            interstate = currentCart.interstate,
+            taxInclusive = currentCart.taxInclusive,
+            roundingMode = rounding
+        )
+
+        val role = currentRole.value
+        val totalDiscountPaise = summary.itemDiscountsTotalPaise + summary.billDiscountPaise
+        if (role != UserRole.OWNER && !asDraft) {
+            val maxAllowed = BillingCalculator.maxDiscountAllowedPaise(
+                summary.subtotalPaise,
+                settings.value.maxStaffDiscountPercent
             )
+            if (totalDiscountPaise > maxAllowed) {
+                postMessage(
+                    "Staff discount limit exceeded (max ${settings.value.maxStaffDiscountPercent}% = ${BillingCalculator.formatInr(maxAllowed)})",
+                    isError = true
+                )
+                return
+            }
+        }
+
+        val method = if (asDraft) PaymentMethod.DRAFT else currentCart.paymentMethod
+        val pay = BillingCalculator.calculatePayments(
+            grandTotalPaise = summary.grandTotalPaise,
+            selectedMethod = method,
+            cashInputPaise = currentCart.cashInputPaise,
+            upiInputPaise = currentCart.upiInputPaise,
+            upiConfirmed = currentCart.upiConfirmed
+        )
+
+        if (!asDraft && method == PaymentMethod.UPI && !currentCart.upiConfirmed) {
+            postMessage("Confirm UPI payment received, or choose Udari/Cash", isError = true)
+            return
+        }
+        if (!asDraft && method == PaymentMethod.SPLIT && currentCart.upiInputPaise > 0L && !currentCart.upiConfirmed) {
+            postMessage("Please confirm UPI portion is received before saving", isError = true)
+            return
+        }
+
+        val cleanMobile = currentCart.customerMobile.filter(Char::isDigit)
+        val cleanName = currentCart.customerName.trim()
+
+        if (!asDraft && pay.balanceAmountPaise > 0L && currentCart.selectedCustomerId.isBlank() && cleanName.isBlank()) {
+            postMessage("Enter customer name & mobile for Udari / balance bill", isError = true)
+            return
+        }
+
+        viewModelScope.launch {
+            _isSavingBill.value = true
+            try {
+                // Auto-save customer by mobile number for next-time lookup
+                var customerId = currentCart.selectedCustomerId
+                val finalCustomerName = cleanName.ifBlank { "Walk-in Customer" }
+                if (customerId.isBlank() && (cleanMobile.length >= 7 || (pay.balanceAmountPaise > 0L && cleanName.isNotBlank()))) {
+                    val existing = if (cleanMobile.length >= 7) repo.findCustomerByMobile(cleanMobile) else null
+                    if (existing != null) {
+                        customerId = existing.id
+                    } else {
+                        val savedCust = repo.saveCustomer(
+                            Customer(
+                                name = finalCustomerName,
+                                mobile = cleanMobile,
+                                priceTier = currentCart.priceTier.name
+                            ),
+                            isNew = true
+                        ).getOrNull()
+                        if (savedCust != null) customerId = savedCust.id
+                    }
+                }
+
+                val dev = deviceCode.value
+                val invNumber = repo.generateNextInvoiceNumber(dev)
+                val now = System.currentTimeMillis()
+                val invoice = Invoice(
+                    invoiceNumber = invNumber,
+                    idempotencyKey = pendingBillIdempotencyKey,
+                    deviceCode = dev,
+                    createdByRole = role.name,
+                    customerId = customerId,
+                    customerName = finalCustomerName,
+                    customerMobile = cleanMobile,
+                    priceTier = currentCart.priceTier.name,
+                    gstInvoice = gstInvoice,
+                    interstate = currentCart.interstate,
+                    taxInclusive = currentCart.taxInclusive,
+                    draft = asDraft,
+                    subtotalPaise = summary.subtotalPaise,
+                    itemDiscountsTotalPaise = summary.itemDiscountsTotalPaise,
+                    billDiscountPaise = summary.billDiscountPaise,
+                    taxableValuePaise = summary.taxableValuePaise,
+                    cgstTotalPaise = summary.cgstTotalPaise,
+                    sgstTotalPaise = summary.sgstTotalPaise,
+                    igstTotalPaise = summary.igstTotalPaise,
+                    grandTotalPaise = summary.grandTotalPaise,
+                    cashPaidPaise = pay.cashPaidPaise,
+                    upiPaidPaise = pay.upiPaidPaise,
+                    paidAmountPaise = pay.paidAmountPaise,
+                    balanceAmountPaise = pay.balanceAmountPaise,
+                    paymentMethod = pay.paymentMethod.name,
+                    paymentStatus = pay.paymentStatus.name,
+                    upiConfirmed = currentCart.upiConfirmed,
+                    items = summary.lineItems,
+                    createdAtMillis = now,
+                    updatedAtMillis = now
+                )
+                repo.finalizeOrSaveInvoice(invoice, pendingBillIdempotencyKey).onSuccess { saved ->
+                    _lastCreatedInvoice.value = saved
+                    clearCart()
+                    val label = if (asDraft) "Draft" else if (gstInvoice) "GST Bill" else "Normal Bill"
+                    postMessage("$label ${saved.invoiceNumber} saved!")
+                }.onFailure { err ->
+                    postMessage(err.message ?: "Failed to save bill", isError = true)
+                }
+            } finally {
+                _isSavingBill.value = false
+            }
+        }
+    }
+
+    fun resumeDraft(invoice: Invoice) {
+        recordUserInteraction()
+        val prodMap = products.value.associateBy { it.id }
+        val restored = invoice.items.mapNotNull { line ->
+            val p = prodMap[line.productId] ?: return@mapNotNull null
             CartItem(
-                product = prod,
+                product = p,
                 quantity = line.quantity,
-                unitRate = line.rate,
-                itemDiscount = line.itemDiscount,
+                unitRatePaise = line.ratePaise,
+                itemDiscountPaise = line.itemDiscountPaise,
                 variantId = line.variantId,
                 variantName = line.variantName,
-                weightEntriesKg = if (line.quantity > 0.0 && prod.isWeightUnit()) listOf(line.quantity + line.tareWeightKg) else emptyList(),
-                tareWeightKg = line.tareWeightKg
+                tareWeightKg = line.tareWeightKg,
+                serialNumber = line.serialNumber
             )
         }
-        val matchedCust = customers.value.firstOrNull { it.id == draft.customerId }
         _cart.value = BillingCartState(
-            items = restoredItems,
-            selectedCustomer = matchedCust,
-            walkInName = draft.customerName,
-            walkInMobile = draft.customerMobile,
-            activeTier = safeEnum(draft.priceTier, PriceTier.RETAIL),
-            gstInvoice = draft.gstInvoice,
-            interstate = draft.interstate,
-            taxInclusive = draft.taxInclusive,
-            billDiscount = draft.billDiscount,
-            editingDraftId = draft.id,
-            idempotencyKey = UUID.randomUUID().toString()
+            items = restored,
+            priceTier = safeEnum(invoice.priceTier, PriceTier.RETAIL),
+            selectedCustomerId = invoice.customerId,
+            customerName = invoice.customerName,
+            customerMobile = invoice.customerMobile,
+            billDiscountPaise = invoice.billDiscountPaise,
+            gstEnabled = invoice.gstInvoice,
+            interstate = invoice.interstate,
+            taxInclusive = invoice.taxInclusive
         )
+        _selectedTab.value = NavTab.BILL
+        postMessage("Loaded draft ${invoice.invoiceNumber}")
     }
 
-    fun resetCart() {
-        _cart.value = BillingCartState(gstInvoice = settings.value.defaultGstEnabled)
-    }
-
-    fun finalizeOrSaveDraft(asDraft: Boolean) {
-        val shopId = activeShopId.value
-        if (shopId.isBlank()) return
-        val c = _cart.value
-        if (c.items.isEmpty()) {
-            _statusBanner.value = "Add at least one product to the cart"
-            return
-        }
-        val summary = cartCalculation.value
-        if (!asDraft && c.paymentMethod == PaymentMethod.UPI && !c.upiConfirmed) {
-            _statusBanner.value = "Please confirm that UPI payment has been received"
-            return
-        }
-
-        val paySummary = if (asDraft) {
-            BillingCalculator.calculatePayments(summary.grandTotal, PaymentMethod.DRAFT, 0.0, 0.0, false)
-        } else {
-            BillingCalculator.calculatePayments(
-                summary.grandTotal,
-                c.paymentMethod,
-                c.cashInput,
-                c.upiInput,
-                c.upiConfirmed
-            )
-        }
-
-        viewModelScope.launch {
-            var customerId = c.selectedCustomer?.id.orEmpty()
-            var customerName = c.selectedCustomer?.name ?: c.walkInName.ifBlank { "Walk-in Customer" }
-            var customerMobile = c.selectedCustomer?.mobile ?: c.walkInMobile.trim()
-
-            // If customer provided a mobile number or took Udari credit, auto-create customer record if needed
-            if (!asDraft && customerId.isBlank() && (customerMobile.isNotBlank() || paySummary.balanceAmount > 0.0)) {
-                val createdCust = repository.saveCustomer(
-                    shopId = shopId,
-                    customer = Customer(
-                        name = if (customerName == "Walk-in Customer" && customerMobile.isNotBlank()) "Customer $customerMobile" else customerName,
-                        mobile = customerMobile,
-                        priceTier = c.activeTier.name
-                    ),
-                    isNew = true
-                ).getOrNull()
-                if (createdCust != null) {
-                    customerId = createdCust.id
-                    customerName = createdCust.name
-                    customerMobile = createdCust.mobile
-                }
-            }
-
-            val devCode = deviceCode.value
-            val invNum = repository.generateNextInvoiceNumber(shopId, devCode)
-            val profileName = (_userProfile.value as? UiState.Success)?.data?.displayName.orEmpty()
-
-            val invoice = Invoice(
-                id = c.editingDraftId,
-                shopId = shopId,
-                invoiceNumber = invNum,
-                idempotencyKey = c.idempotencyKey,
-                deviceCode = devCode,
-                createdByUid = currentUserId,
-                createdByName = profileName,
-                customerId = customerId,
-                customerName = customerName,
-                customerMobile = customerMobile,
-                priceTier = c.activeTier.name,
-                gstInvoice = c.gstInvoice,
-                interstate = c.interstate,
-                taxInclusive = c.taxInclusive,
-                draft = asDraft,
-                subtotal = summary.subtotal,
-                itemDiscountsTotal = summary.itemDiscountsTotal,
-                billDiscount = summary.billDiscount,
-                taxableValue = summary.taxableValue,
-                cgstTotal = summary.cgstTotal,
-                sgstTotal = summary.sgstTotal,
-                igstTotal = summary.igstTotal,
-                grandTotal = summary.grandTotal,
-                cashPaid = paySummary.cashPaid,
-                upiPaid = paySummary.upiPaid,
-                paidAmount = paySummary.paidAmount,
-                balanceAmount = paySummary.balanceAmount,
-                paymentMethod = paySummary.paymentMethod.name,
-                paymentStatus = paySummary.paymentStatus.name,
-                upiConfirmed = c.upiConfirmed,
-                items = summary.lineItems,
-                createdAtMillis = System.currentTimeMillis()
-            )
-
-            repository.finalizeOrSaveInvoice(shopId, invoice, c.idempotencyKey)
-                .onSuccess { saved ->
-                    if (!asDraft) {
-                        _lastFinalizedInvoice.value = saved
-                    } else {
-                        _statusBanner.value = "Draft saved: ${saved.invoiceNumber}"
-                    }
-                    resetCart()
-                }
-                .onFailure { err ->
-                    _statusBanner.value = err.localizedMessage ?: "Failed to save bill"
-                }
-        }
-    }
-
-    fun dismissLastInvoiceDialog() {
-        _lastFinalizedInvoice.value = null
-    }
-
-    // --- OWNER & CATALOGUE MUTATIONS ---
+    // --- Products, Varieties & Categories ---
 
     fun saveCategory(existing: Category?, name: String) {
-        if (!isOwner) {
-            _statusBanner.value = "Only Owner can manage categories"
-            return
-        }
-        val shopId = activeShopId.value
+        recordUserInteraction()
         viewModelScope.launch {
-            repository.saveCategory(shopId, existing, name)
-                .onSuccess { _statusBanner.value = "Category saved" }
-                .onFailure { _statusBanner.value = it.localizedMessage ?: "Failed to save category" }
+            repo.saveCategory(existing, name).onSuccess {
+                postMessage("Category ${it.name} saved")
+            }.onFailure {
+                postMessage(it.message ?: "Failed to save category", isError = true)
+            }
         }
     }
 
     fun deleteCategory(categoryId: String) {
-        if (!isOwner) {
-            _statusBanner.value = "Only Owner can delete categories"
-            return
-        }
-        val shopId = activeShopId.value
+        if (!requireOwner("delete categories")) return
         viewModelScope.launch {
-            repository.deleteCategory(shopId, categoryId)
-                .onSuccess { _statusBanner.value = "Category deleted" }
-                .onFailure { _statusBanner.value = it.localizedMessage ?: "Delete failed" }
+            repo.deleteCategory(categoryId).onSuccess {
+                postMessage("Category deleted")
+            }.onFailure {
+                postMessage(it.message ?: "Failed to delete category", isError = true)
+            }
         }
     }
 
     fun saveSubcategory(categoryId: String, existing: Subcategory?, name: String) {
-        if (!isOwner) {
-            _statusBanner.value = "Only Owner can manage subcategories"
-            return
-        }
-        val shopId = activeShopId.value
+        recordUserInteraction()
         viewModelScope.launch {
-            repository.saveSubcategory(shopId, categoryId, existing, name)
-                .onSuccess { _statusBanner.value = "Subcategory saved" }
-                .onFailure { _statusBanner.value = it.localizedMessage ?: "Failed to save subcategory" }
+            repo.saveSubcategory(categoryId, existing, name).onSuccess {
+                postMessage("Subcategory saved")
+            }.onFailure {
+                postMessage(it.message ?: "Failed to save subcategory", isError = true)
+            }
         }
     }
 
-    fun saveProduct(product: Product, isNew: Boolean, localImageUri: String? = null, onSaved: ((Product) -> Unit)? = null) {
-        val shopId = activeShopId.value
-        if (shopId.isBlank()) return
+    fun saveProduct(
+        product: Product,
+        isNew: Boolean,
+        imageUri: String? = null,
+        onSaved: ((Product) -> Unit)? = null
+    ) {
+        recordUserInteraction()
+        val role = currentRole.value
         viewModelScope.launch {
-            repository.saveProduct(shopId, product, isNew, currentUserId)
-                .onSuccess { saved ->
-                    if (!localImageUri.isNullOrBlank()) {
-                        repository.setProductImageUri(saved.id, localImageUri)
-                    }
-                    // Keep matching cart lines in sync with updated product & fixed rate
-                    _cart.update { cur ->
-                        val updatedLines = cur.items.map { line ->
-                            if (line.product.id == saved.id) {
-                                val updatedVariant = saved.findVariant(line.variantId)
-                                line.copy(
-                                    product = saved,
-                                    unitRate = saved.rateForTier(cur.activeTier, line.variantId),
-                                    variantName = updatedVariant?.name ?: line.variantName
-                                )
-                            } else line
-                        }
-                        cur.copy(items = updatedLines)
-                    }
-                    _statusBanner.value = "Saved ${saved.name}"
-                    onSaved?.invoke(saved)
-                }
-                .onFailure { _statusBanner.value = it.localizedMessage ?: "Failed to save product" }
+            repo.saveProduct(product, isNew, role).onSuccess { saved ->
+                if (!imageUri.isNullOrBlank()) repo.setProductImageUri(saved.id, imageUri)
+                postMessage("${saved.name} saved")
+                onSaved?.invoke(saved)
+            }.onFailure {
+                postMessage(it.message ?: "Failed to save product", isError = true)
+            }
+        }
+    }
+
+    fun saveQuickVariety(
+        product: Product,
+        varietyName: String,
+        retailRatePaise: Long,
+        wholesaleRatePaise: Long,
+        barcode: String = "",
+        onSaved: (Product, ProductVariant) -> Unit
+    ) {
+        if (!requireOwner("add new rate varieties")) return
+        val cleanName = varietyName.trim()
+        if (cleanName.isBlank() || retailRatePaise <= 0L) {
+            postMessage("Enter variety name and rate > ₹0", isError = true)
+            return
+        }
+        val newVar = ProductVariant(
+            id = "var_${UUID.randomUUID().toString().replace("-", "").take(10)}",
+            name = cleanName,
+            retailRatePaise = retailRatePaise,
+            wholesaleRatePaise = wholesaleRatePaise,
+            regularRatePaise = 0L,
+            specialRatePaise = 0L,
+            barcode = barcode.trim(),
+            active = true
+        )
+        val updated = product.copy(varieties = product.varieties + newVar)
+        viewModelScope.launch {
+            repo.saveProduct(updated, isNew = false, actorRole = UserRole.OWNER).onSuccess { saved ->
+                postMessage("Saved variety $cleanName @ ${BillingCalculator.formatInr(retailRatePaise)}/${product.unit}")
+                onSaved(saved, newVar)
+            }.onFailure {
+                postMessage(it.message ?: "Failed to save variety", isError = true)
+            }
         }
     }
 
     fun saveInlineRateUpdate(
         product: Product,
-        variantId: String?,
-        newRetailRate: Double,
-        newWholesaleRate: Double? = null,
-        newRegularRate: Double? = null,
-        newSpecialRate: Double? = null,
-        onSaved: ((Product) -> Unit)? = null
+        variant: ProductVariant?,
+        newRetailRatePaise: Long,
+        onSaved: (Product, ProductVariant?) -> Unit
     ) {
-        if (newRetailRate <= 0.0) {
-            _statusBanner.value = "Enter a valid rate above ₹0"
+        if (!requireOwner("change product rates")) return
+        if (newRetailRatePaise <= 0L) {
+            postMessage("Rate must be greater than ₹0", isError = true)
             return
         }
-        val cleanVarId = variantId?.trim().orEmpty()
-        val updatedProduct = if (cleanVarId.isNotBlank()) {
-            val updatedVarieties = product.varieties.map { v ->
-                if (v.id == cleanVarId) {
-                    v.copy(
-                        retailRate = newRetailRate,
-                        wholesaleRate = newWholesaleRate ?: v.wholesaleRate,
-                        regularRate = newRegularRate ?: v.regularRate,
-                        specialRate = newSpecialRate ?: v.specialRate
-                    )
-                } else v
+        val updated = if (variant != null) {
+            val newVars = product.varieties.map { v ->
+                if (v.id == variant.id) v.copy(retailRatePaise = newRetailRatePaise) else v
             }
-            product.copy(varieties = updatedVarieties)
+            product.copy(varieties = newVars)
         } else {
-            product.copy(
-                retailRate = newRetailRate,
-                wholesaleRate = newWholesaleRate ?: product.wholesaleRate,
-                regularRate = newRegularRate ?: product.regularRate,
-                specialRate = newSpecialRate ?: product.specialRate
-            )
+            product.copy(retailRatePaise = newRetailRatePaise)
         }
-        saveProduct(updatedProduct, isNew = false, onSaved = onSaved)
-    }
-
-    fun quickAddVarietyToProduct(
-        product: Product,
-        varietyName: String,
-        retailRate: Double,
-        wholesaleRate: Double = 0.0,
-        barcode: String = "",
-        onSaved: ((Product, ProductVariant) -> Unit)? = null
-    ) {
-        val cleanName = varietyName.trim()
-        if (cleanName.isBlank() || retailRate <= 0.0) {
-            _statusBanner.value = "Enter variety name and rate"
-            return
-        }
-        val newVar = ProductVariant(
-            id = "var_${UUID.randomUUID().toString().replace("-", "").take(8)}",
-            name = cleanName.take(80),
-            retailRate = retailRate,
-            wholesaleRate = wholesaleRate,
-            barcode = barcode.trim().take(64),
-            active = true
-        )
-        val updated = product.copy(
-            varieties = product.varieties + newVar,
-            retailRate = if (product.retailRate > 0.0) product.retailRate else retailRate
-        )
-        saveProduct(updated, isNew = false) { saved ->
-            val created = saved.varieties.lastOrNull { it.name == cleanName } ?: newVar
-            onSaved?.invoke(saved, created)
+        viewModelScope.launch {
+            repo.saveProduct(updated, isNew = false, actorRole = UserRole.OWNER).onSuccess { saved ->
+                val updatedVar = variant?.let { saved.findVariant(it.id) }
+                postMessage("Rate updated & logged in audit log")
+                onSaved(saved, updatedVar)
+            }.onFailure {
+                postMessage(it.message ?: "Failed to update rate", isError = true)
+            }
         }
     }
 
     fun adjustStock(product: Product, type: AdjustmentType, delta: Double, reason: String) {
-        if (!isOwner) {
-            _statusBanner.value = "Only Owner can adjust inventory"
-            return
-        }
-        val shopId = activeShopId.value
+        if (!requireOwner("adjust stock")) return
         viewModelScope.launch {
-            repository.adjustStock(shopId, product, type, delta, reason)
-                .onSuccess { _statusBanner.value = "Stock updated for ${product.name}" }
-                .onFailure { _statusBanner.value = it.localizedMessage ?: "Stock update failed" }
+            repo.adjustStock(product, type, delta, reason, UserRole.OWNER).onSuccess {
+                postMessage("Stock updated for ${product.name}")
+            }.onFailure {
+                postMessage(it.message ?: "Stock update failed", isError = true)
+            }
         }
     }
 
+    // --- Customers & Udari ---
+
     fun saveCustomer(customer: Customer, isNew: Boolean) {
-        val shopId = activeShopId.value
-        if (!isOwner && isNew && customer.priceTier != PriceTier.RETAIL.name) {
-            _statusBanner.value = "Staff can create Retail customers; Owner assigns special tiers"
-            return
-        }
+        recordUserInteraction()
         viewModelScope.launch {
-            repository.saveCustomer(shopId, customer, isNew)
-                .onSuccess { _statusBanner.value = "Saved customer ${it.name}" }
-                .onFailure { _statusBanner.value = it.localizedMessage ?: "Failed to save customer" }
+            repo.saveCustomer(customer, isNew).onSuccess {
+                postMessage("Customer ${it.name} saved")
+            }.onFailure {
+                postMessage(it.message ?: "Failed to save customer", isError = true)
+            }
         }
     }
 
     fun recordUdariRepayment(
         customer: Customer,
         invoice: Invoice?,
-        amount: Double,
+        amountPaise: Long,
         method: String,
         upiConfirmed: Boolean,
         note: String
     ) {
-        val shopId = activeShopId.value
+        recordUserInteraction()
         viewModelScope.launch {
-            repository.recordUdariRepayment(shopId, customer, invoice, amount, method, upiConfirmed, note)
-                .onSuccess { _statusBanner.value = "Recorded payment of ${BillingCalculator.formatInr(amount)}" }
-                .onFailure { _statusBanner.value = it.localizedMessage ?: "Repayment failed" }
+            repo.recordUdariRepayment(
+                customer = customer,
+                invoice = invoice,
+                amountPaise = amountPaise,
+                method = method,
+                upiConfirmed = upiConfirmed,
+                note = note,
+                actorRole = currentRole.value
+            ).onSuccess {
+                postMessage("Repayment of ${BillingCalculator.formatInr(amountPaise)} recorded")
+            }.onFailure {
+                postMessage(it.message ?: "Repayment failed", isError = true)
+            }
         }
     }
 
     fun cancelInvoice(invoice: Invoice, reason: String) {
-        if (!isOwner) {
-            _statusBanner.value = "Only Owner can cancel finalized invoices"
-            return
-        }
-        val shopId = activeShopId.value
+        if (!requireOwner("cancel bills")) return
         viewModelScope.launch {
-            repository.cancelInvoiceAsOwner(shopId, invoice, reason)
-                .onSuccess { _statusBanner.value = "Cancelled ${invoice.invoiceNumber} & reversed ledger" }
-                .onFailure { _statusBanner.value = it.localizedMessage ?: "Cancellation failed" }
-        }
-    }
-
-    fun saveSettings(updated: ShopSettings, newPin: String?) {
-        if (!isOwner) {
-            _statusBanner.value = "Only Owner can change shop settings"
-            return
-        }
-        viewModelScope.launch {
-            val finalSettings = if (!newPin.isNullOrBlank()) {
-                val salt = PinSecurity.generateSalt()
-                val hash = PinSecurity.hashPin(newPin, salt)
-                updated.copy(pinSalt = salt, pinHash = hash)
-            } else {
-                updated
-            }
-            repository.saveSettings(finalSettings)
-                .onSuccess { _statusBanner.value = "Shop settings updated" }
-                .onFailure { _statusBanner.value = it.localizedMessage ?: "Failed to save settings" }
-        }
-    }
-
-    fun saveShopQrUri(uri: String) {
-        viewModelScope.launch {
-            repository.setShopQrImageUri(uri)
-            _statusBanner.value = "Shop payment QR updated"
-        }
-    }
-
-    fun saveExtractedUpiInfo(upiId: String, payeeName: String) {
-        val cleanId = upiId.trim()
-        if (cleanId.isBlank() || !cleanId.contains("@")) return
-        viewModelScope.launch {
-            repository.setScannedUpiInfo(cleanId, payeeName)
-            if (isOwner) {
-                val cur = settings.value
-                if (cur.shopId.isNotBlank()) {
-                    val updated = cur.copy(
-                        ownerUpiId = cleanId,
-                        ownerUpiName = payeeName.ifBlank { cur.ownerUpiName }
-                    )
-                    repository.saveSettings(updated)
+            repo.cancelInvoiceAsOwner(invoice, reason, UserRole.OWNER).onSuccess {
+                postMessage("Bill ${invoice.invoiceNumber} cancelled. Reversal entries created.")
+                if (_lastCreatedInvoice.value?.id == invoice.id) {
+                    _lastCreatedInvoice.value = null
                 }
+            }.onFailure {
+                postMessage(it.message ?: "Cancel failed", isError = true)
             }
-            _statusBanner.value = "UPI ID detected & saved: $cleanId (Fixed-amount QR ready)"
+        }
+    }
+
+    // --- Settings, UPI QR & Backup ---
+
+    fun saveSettings(updated: ShopSettings) {
+        if (!requireOwner("edit shop settings")) return
+        viewModelScope.launch {
+            // Preserve existing PIN hashes when saving shop details
+            val cur = settings.value
+            val merged = updated.copy(
+                ownerPinHash = updated.ownerPinHash.ifBlank { cur.ownerPinHash },
+                ownerPinSalt = updated.ownerPinSalt.ifBlank { cur.ownerPinSalt },
+                staffPinHash = updated.staffPinHash.ifBlank { cur.staffPinHash },
+                staffPinSalt = updated.staffPinSalt.ifBlank { cur.staffPinSalt }
+            )
+            repo.saveSettings(merged).onSuccess {
+                postMessage("Settings saved")
+            }.onFailure {
+                postMessage(it.message ?: "Failed to save settings", isError = true)
+            }
         }
     }
 
     fun setDeviceCode(code: DeviceCode) {
-        val profile = (_userProfile.value as? UiState.Success)?.data ?: return
+        if (!requireOwner("change terminal ID")) return
         viewModelScope.launch {
-            repository.updateDeviceCode(profile, code)
-                .onSuccess { _statusBanner.value = "Terminal set to ${code.name}" }
+            repo.setDeviceCode(code)
+            postMessage("Terminal set to ${code.name}")
         }
     }
 
-    fun resolveConflict(conflictId: String) {
-        viewModelScope.launch { repository.resolveConflict(conflictId) }
+    fun saveShopQrUri(uri: String) {
+        if (!requireOwner("update shop UPI QR")) return
+        viewModelScope.launch {
+            repo.setShopQrImageUri(uri)
+            postMessage("Shop UPI QR photo updated")
+        }
     }
 
-    suspend fun exportBackupJson(): Result<String> {
-        val shopId = activeShopId.value
-        return repository.exportFullBackupJson(shopId)
+    fun saveExtractedUpiInfo(upiId: String, payeeName: String) {
+        if (!requireOwner("update shop UPI ID")) return
+        viewModelScope.launch {
+            repo.setScannedUpiInfo(upiId, payeeName)
+            val cur = settings.value
+            val updated = cur.copy(
+                ownerUpiId = upiId,
+                ownerUpiName = payeeName.ifBlank { cur.ownerUpiName }
+            )
+            repo.saveSettings(updated)
+            postMessage("UPI ID saved: $upiId")
+        }
     }
+
+    suspend fun exportBackupJson(): Result<String> = repo.exportFullBackupJson()
 
     fun restoreBackupJson(rawJson: String) {
-        if (!isOwner) {
-            _statusBanner.value = "Only Owner can restore backups"
-            return
-        }
-        val shopId = activeShopId.value
+        if (!requireOwner("restore backup")) return
         viewModelScope.launch {
-            repository.restoreFullBackupJson(shopId, rawJson)
-                .onSuccess { count -> _statusBanner.value = "Restored $count records from backup" }
-                .onFailure { _statusBanner.value = "Restore failed: ${it.localizedMessage}" }
+            repo.restoreFullBackupJson(rawJson).onSuccess { count ->
+                postMessage("Backup restored ($count records). PINs preserved.")
+            }.onFailure {
+                postMessage("Restore failed: ${it.message}", isError = true)
+            }
         }
     }
 
-    suspend fun exportProductsCsv(): String = repository.exportProductsCsv(activeShopId.value)
+    suspend fun exportProductsCsv(): String = repo.exportProductsCsv()
 
     fun importProductsCsv(csvText: String) {
-        if (!isOwner) {
-            _statusBanner.value = "Only Owner can import products"
-            return
-        }
+        if (!requireOwner("import CSV")) return
         viewModelScope.launch {
-            repository.importProductsCsv(activeShopId.value, csvText)
-                .onSuccess { count -> _statusBanner.value = "Imported $count products" }
-                .onFailure { _statusBanner.value = "CSV import error: ${it.localizedMessage}" }
+            repo.importProductsCsv(csvText, UserRole.OWNER).onSuccess { count ->
+                postMessage("Imported $count items from CSV")
+            }.onFailure {
+                postMessage(it.message ?: "CSV import failed", isError = true)
+            }
         }
     }
 
-    fun stopSyncOnSignOut() {
-        repository.stopRealtimeSync()
+    private fun requireOwner(action: String): Boolean {
+        if (isOwner) return true
+        postMessage("Only the Owner can $action", isError = true)
+        return false
+    }
+
+    class Factory(private val repo: ShopRepository) : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T {
+            return ShopViewModel(repo) as T
+        }
     }
 }

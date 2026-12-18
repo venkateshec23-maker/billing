@@ -17,6 +17,7 @@ import com.example.model.Customer
 import com.example.model.Invoice
 import com.example.model.ShopSettings
 import com.example.model.UdariEntry
+import com.example.model.WarrantyStatus
 import java.io.File
 import java.io.FileOutputStream
 import java.text.SimpleDateFormat
@@ -29,13 +30,14 @@ object InvoicePdfGenerator {
     private const val PAGE_HEIGHT = 842 // A4 height in PostScript points
     private const val MARGIN = 32f
 
-    private val maroonColor = Color.rgb(234, 88, 12) // Bright Saffron Orange
-    private val goldColor = Color.rgb(245, 158, 11)  // Warm Gold
-    private val softCream = Color.rgb(255, 253, 247) // Ivory Daylight Cream
-    private val softGoldBg = Color.rgb(254, 243, 199)
+    // Maroon & Gold A4 invoice branding as specified
+    private val maroonColor = Color.rgb(122, 18, 34)  // Deep Royal Maroon
+    private val goldColor = Color.rgb(202, 148, 30)   // Rich Temple Gold
+    private val softCream = Color.rgb(255, 252, 245)  // Ivory Paper Tint
+    private val softGoldBg = Color.rgb(254, 245, 220) // Pale Gold Box
     private val darkInk = Color.rgb(31, 22, 14)
-    private val mutedInk = Color.rgb(110, 87, 68)
-    private val lineGray = Color.rgb(235, 210, 176)
+    private val mutedInk = Color.rgb(106, 86, 72)
+    private val lineGray = Color.rgb(225, 206, 178)
 
     fun generateInvoicePdf(
         context: Context,
@@ -57,16 +59,19 @@ object InvoicePdfGenerator {
         }.getOrNull()
 
         var y = drawInvoiceHeader(canvas, invoice, settings, logoBmp)
-
-        // Table Header
         y = drawTableHeader(canvas, y, invoice.gstInvoice)
 
-        val rowPaint = Paint().apply { color = darkInk; textSize = 9.5f; isAntiAlias = true }
-        val subPaint = Paint().apply { color = mutedInk; textSize = 8f; isAntiAlias = true }
+        val rowPaint = Paint().apply { color = darkInk; textSize = 9.2f; isAntiAlias = true }
+        val subPaint = Paint().apply { color = mutedInk; textSize = 7.6f; isAntiAlias = true }
         val rightPaint = Paint(rowPaint).apply { textAlign = Paint.Align.RIGHT }
         val borderPaint = Paint().apply { color = lineGray; strokeWidth = 0.8f }
 
+        val dateFmt = SimpleDateFormat("dd MMM yyyy", Locale.getDefault())
+
         invoice.items.forEachIndexed { idx, item ->
+            val hasWarrantyOrSerial = item.serialNumber.isNotBlank() || item.warrantyMonths > 0
+            val rowHeight = if (hasWarrantyOrSerial) 36f else 28f
+
             if (y > PAGE_HEIGHT - 175f) {
                 doc.finishPage(page)
                 pageNum++
@@ -79,7 +84,7 @@ object InvoicePdfGenerator {
 
             if (idx % 2 == 1) {
                 val bg = Paint().apply { color = softCream }
-                canvas.drawRect(MARGIN, y, PAGE_WIDTH - MARGIN, y + 28f, bg)
+                canvas.drawRect(MARGIN, y, PAGE_WIDTH - MARGIN, y + rowHeight, bg)
             }
 
             val textY = y + 12f
@@ -92,6 +97,7 @@ object InvoicePdfGenerator {
                 displayTitle
             }
             canvas.drawText(itemTitle.take(36), MARGIN + 26f, textY, rowPaint)
+
             val meta = buildString {
                 if (item.weightBreakdown.isNotBlank()) {
                     append(item.weightBreakdown)
@@ -99,27 +105,39 @@ object InvoicePdfGenerator {
                 }
                 append(item.categoryName)
                 if (item.hsnCode.isNotBlank()) append(" • HSN:${item.hsnCode}")
-                if (item.itemDiscount > 0.0) append(" • Disc:${BillingCalculator.formatInr(item.itemDiscount)}")
+                if (item.itemDiscountPaise > 0L) append(" • Disc:${BillingCalculator.formatInr(item.itemDiscountPaise)}")
             }
-            canvas.drawText(meta.take(64), MARGIN + 26f, textY + 10f, subPaint)
+            canvas.drawText(meta.take(66), MARGIN + 26f, textY + 10f, subPaint)
+
+            if (hasWarrantyOrSerial) {
+                val wParts = mutableListOf<String>()
+                if (item.serialNumber.isNotBlank()) wParts.add("S/N: ${item.serialNumber}")
+                if (item.warrantyMonths > 0) {
+                    val status = BillingCalculator.computeWarrantyStatus(invoice.createdAtMillis, item.warrantyMonths)
+                    val expiry = BillingCalculator.computeWarrantyExpiryMillis(invoice.createdAtMillis, item.warrantyMonths)
+                    val statusText = if (status == WarrantyStatus.IN_WARRANTY) "IN WARRANTY" else "EXPIRED"
+                    wParts.add("Warranty: ${item.warrantyMonths}m until ${dateFmt.format(Date(expiry))} ($statusText)")
+                }
+                val warrantyPaint = Paint(subPaint).apply { color = maroonColor }
+                canvas.drawText(wParts.joinToString(" • ").take(72), MARGIN + 26f, textY + 19f, warrantyPaint)
+            }
 
             val qtyStr = BillingCalculator.formatQuantity(item.quantity, item.unit, settings.weightPrecision)
             canvas.drawText(qtyStr, MARGIN + 275f, textY, rightPaint)
-            canvas.drawText(BillingCalculator.formatInr(item.rate), MARGIN + 350f, textY, rightPaint)
+            canvas.drawText(BillingCalculator.formatInr(item.ratePaise), MARGIN + 350f, textY, rightPaint)
 
             if (invoice.gstInvoice) {
-                val gstAmt = item.cgstAmount + item.sgstAmount + item.igstAmount
-                val gstStr = "${item.gstRate.toInt()}% (${BillingCalculator.formatInr(gstAmt)})"
-                canvas.drawText(gstStr, MARGIN + 445f, textY, rightPaint)
+                val gstAmtPaise = item.cgstAmountPaise + item.sgstAmountPaise + item.igstAmountPaise
+                val gstLabel = if (item.gstRate % 1.0 == 0.0) "${item.gstRate.toInt()}%" else "${item.gstRate}%"
+                canvas.drawText("$gstLabel (${BillingCalculator.formatInr(gstAmtPaise)})", MARGIN + 445f, textY, rightPaint)
             }
-            canvas.drawText(BillingCalculator.formatInr(item.lineTotal), PAGE_WIDTH - MARGIN - 6f, textY, rightPaint)
+            canvas.drawText(BillingCalculator.formatInr(item.lineTotalPaise), PAGE_WIDTH - MARGIN - 6f, textY, rightPaint)
 
-            y += 28f
+            y += rowHeight
             canvas.drawLine(MARGIN, y, PAGE_WIDTH - MARGIN, y, borderPaint)
         }
 
-        // Totals & Payment Summary
-        if (y > PAGE_HEIGHT - 190f) {
+        if (y > PAGE_HEIGHT - 195f) {
             doc.finishPage(page)
             pageNum++
             pageInfo = PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, pageNum).create()
@@ -143,7 +161,7 @@ object InvoicePdfGenerator {
         settings: ShopSettings,
         logoBmp: Bitmap?
     ): Float {
-        // Maroon top accent bar
+        // Maroon & Gold header ribbon
         val barPaint = Paint().apply { color = maroonColor }
         canvas.drawRect(0f, 0f, PAGE_WIDTH.toFloat(), 14f, barPaint)
         val goldLine = Paint().apply { color = goldColor; strokeWidth = 3f }
@@ -196,19 +214,18 @@ object InvoicePdfGenerator {
         canvas.drawRoundRect(badgeLeft, y + 2f, PAGE_WIDTH - MARGIN, y + 28f, 6f, 6f, badgePaint)
         val badgeText = Paint().apply {
             color = Color.WHITE
-            textSize = 10.5f
+            textSize = 10.2f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             textAlign = Paint.Align.CENTER
             isAntiAlias = true
         }
-        val billLabel = if (invoice.gstInvoice) "TAX INVOICE (GST)" else "RETAIL SALE BILL"
+        val billLabel = if (invoice.gstInvoice) "TAX INVOICE (GST)" else "NORMAL SALE BILL"
         canvas.drawText(billLabel, badgeLeft + 69f, y + 19f, badgeText)
 
         y = maxOf(y + 78f, lineY + 14f)
-        canvas.drawLine(MARGIN, y, PAGE_WIDTH - MARGIN, y, Paint().apply { color = goldColor; strokeWidth = 1.5f })
+        canvas.drawLine(MARGIN, y, PAGE_WIDTH - MARGIN, y, Paint().apply { color = goldColor; strokeWidth = 1.6f })
         y += 12f
 
-        // Metadata box
         val metaBg = Paint().apply { color = softCream }
         canvas.drawRoundRect(MARGIN, y, PAGE_WIDTH - MARGIN, y + 52f, 8f, 8f, metaBg)
 
@@ -219,7 +236,7 @@ object InvoicePdfGenerator {
         val dateStr = SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault()).format(Date(invoice.createdAtMillis))
         canvas.drawText("Invoice No: ${invoice.invoiceNumber}", MARGIN + 10f, y + 18f, boldInk)
         canvas.drawText("Date: $dateStr", MARGIN + 10f, y + 34f, infoPaint)
-        canvas.drawText("Terminal: ${invoice.deviceCode}", MARGIN + 10f, y + 46f, infoPaint)
+        canvas.drawText("Terminal: ${invoice.deviceCode} • By: ${invoice.createdByRole}", MARGIN + 10f, y + 46f, infoPaint)
 
         val rightColX = PAGE_WIDTH / 2f + 10f
         canvas.drawText("Bill To: ${invoice.customerName}", rightColX, y + 18f, boldInk)
@@ -251,7 +268,7 @@ object InvoicePdfGenerator {
     }
 
     private fun drawSummaryAndFooter(canvas: Canvas, startY: Float, invoice: Invoice, settings: ShopSettings) {
-        var y = startY
+        val y = startY
         val labelPaint = Paint().apply { color = mutedInk; textSize = 10f; isAntiAlias = true }
         val valPaint = Paint().apply { color = darkInk; textSize = 10f; textAlign = Paint.Align.RIGHT; isAntiAlias = true }
         val boldVal = Paint(valPaint).apply {
@@ -262,7 +279,6 @@ object InvoicePdfGenerator {
         val sumLabelX = PAGE_WIDTH - MARGIN - 190f
         val sumValX = PAGE_WIDTH - MARGIN - 6f
 
-        // Left side: Payment details
         val boxPaint = Paint().apply { color = softGoldBg }
         canvas.drawRoundRect(leftX, y, sumLabelX - 18f, y + 95f, 8f, 8f, boxPaint)
         val boxTitle = Paint().apply {
@@ -271,51 +287,49 @@ object InvoicePdfGenerator {
         }
         canvas.drawText("PAYMENT SUMMARY", leftX + 10f, y + 18f, boxTitle)
         canvas.drawText("Method: ${invoice.paymentMethod}", leftX + 10f, y + 36f, labelPaint)
-        canvas.drawText("Cash Paid: ${BillingCalculator.formatInr(invoice.cashPaid)}", leftX + 10f, y + 51f, labelPaint)
-        canvas.drawText("UPI Paid: ${BillingCalculator.formatInr(invoice.upiPaid)}", leftX + 10f, y + 66f, labelPaint)
-        canvas.drawText("Balance / Udari: ${BillingCalculator.formatInr(invoice.balanceAmount)}", leftX + 10f, y + 81f, boxTitle)
+        canvas.drawText("Cash Paid: ${BillingCalculator.formatInr(invoice.cashPaidPaise)}", leftX + 10f, y + 51f, labelPaint)
+        canvas.drawText("UPI Paid: ${BillingCalculator.formatInr(invoice.upiPaidPaise)}", leftX + 10f, y + 66f, labelPaint)
+        canvas.drawText("Balance / Udari: ${BillingCalculator.formatInr(invoice.balanceAmountPaise)}", leftX + 10f, y + 81f, boxTitle)
 
-        // Right side: Totals
         canvas.drawText("Subtotal", sumLabelX, y + 14f, labelPaint)
-        canvas.drawText(BillingCalculator.formatInr(invoice.subtotal), sumValX, y + 14f, valPaint)
+        canvas.drawText(BillingCalculator.formatInr(invoice.subtotalPaise), sumValX, y + 14f, valPaint)
         var ry = y + 30f
 
-        val totalDisc = invoice.itemDiscountsTotal + invoice.billDiscount
-        if (totalDisc > 0.0) {
+        val totalDiscPaise = invoice.itemDiscountsTotalPaise + invoice.billDiscountPaise
+        if (totalDiscPaise > 0L) {
             canvas.drawText("Discount", sumLabelX, ry, labelPaint)
-            canvas.drawText("-${BillingCalculator.formatInr(totalDisc)}", sumValX, ry, valPaint)
+            canvas.drawText("-${BillingCalculator.formatInr(totalDiscPaise)}", sumValX, ry, valPaint)
             ry += 16f
         }
 
         if (invoice.gstInvoice) {
             canvas.drawText("Taxable Value", sumLabelX, ry, labelPaint)
-            canvas.drawText(BillingCalculator.formatInr(invoice.taxableValue), sumValX, ry, valPaint)
+            canvas.drawText(BillingCalculator.formatInr(invoice.taxableValuePaise), sumValX, ry, valPaint)
             ry += 16f
             if (invoice.interstate) {
                 canvas.drawText("IGST", sumLabelX, ry, labelPaint)
-                canvas.drawText(BillingCalculator.formatInr(invoice.igstTotal), sumValX, ry, valPaint)
+                canvas.drawText(BillingCalculator.formatInr(invoice.igstTotalPaise), sumValX, ry, valPaint)
                 ry += 16f
             } else {
                 canvas.drawText("CGST", sumLabelX, ry, labelPaint)
-                canvas.drawText(BillingCalculator.formatInr(invoice.cgstTotal), sumValX, ry, valPaint)
+                canvas.drawText(BillingCalculator.formatInr(invoice.cgstTotalPaise), sumValX, ry, valPaint)
                 ry += 16f
                 canvas.drawText("SGST", sumLabelX, ry, labelPaint)
-                canvas.drawText(BillingCalculator.formatInr(invoice.sgstTotal), sumValX, ry, valPaint)
+                canvas.drawText(BillingCalculator.formatInr(invoice.sgstTotalPaise), sumValX, ry, valPaint)
                 ry += 16f
             }
         }
 
-        canvas.drawLine(sumLabelX, ry, sumValX, ry, Paint().apply { color = goldColor; strokeWidth = 1.2f })
+        canvas.drawLine(sumLabelX, ry, sumValX, ry, Paint().apply { color = goldColor; strokeWidth = 1.4f })
         ry += 18f
         canvas.drawText("GRAND TOTAL", sumLabelX, ry, boxTitle)
-        canvas.drawText(BillingCalculator.formatInr(invoice.grandTotal), sumValX, ry, boldVal)
+        canvas.drawText(BillingCalculator.formatInr(invoice.grandTotalPaise), sumValX, ry, boldVal)
         ry += 16f
         canvas.drawText("Amount Paid", sumLabelX, ry, labelPaint)
-        canvas.drawText(BillingCalculator.formatInr(invoice.paidAmount), sumValX, ry, valPaint)
+        canvas.drawText(BillingCalculator.formatInr(invoice.paidAmountPaise), sumValX, ry, valPaint)
 
-        // Footer
         val footerY = PAGE_HEIGHT - 44f
-        canvas.drawLine(MARGIN, footerY - 12f, PAGE_WIDTH - MARGIN, footerY - 12f, Paint().apply { color = lineGray })
+        canvas.drawLine(MARGIN, footerY - 12f, PAGE_WIDTH - MARGIN, footerY - 12f, Paint().apply { color = goldColor; strokeWidth = 1.0f })
         val footPaint = Paint().apply {
             color = maroonColor; textSize = 10.5f; textAlign = Paint.Align.CENTER
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD); isAntiAlias = true
@@ -352,7 +366,7 @@ object InvoicePdfGenerator {
         canvas.drawText("Customer: ${customer.name} (${customer.mobile.ifBlank { "No mobile" }})", MARGIN, y, bodyPaint)
         y += 16f
         canvas.drawText(
-            "Total Purchases: ${BillingCalculator.formatInr(customer.totalPurchases)} | Paid: ${BillingCalculator.formatInr(customer.totalPaid)} | Outstanding: ${BillingCalculator.formatInr(customer.outstandingUdari)}",
+            "Total Purchases: ${BillingCalculator.formatInr(customer.totalPurchasesPaise)} | Paid: ${BillingCalculator.formatInr(customer.totalPaidPaise)} | Outstanding: ${BillingCalculator.formatInr(customer.outstandingUdariPaise)}",
             MARGIN, y, titlePaint.apply { textSize = 11f }
         )
         y += 22f
@@ -360,7 +374,7 @@ object InvoicePdfGenerator {
         val sdf = SimpleDateFormat("dd MMM yyyy", Locale.getDefault())
         entries.take(30).forEach { e ->
             if (y < PAGE_HEIGHT - 50f) {
-                val line = "${sdf.format(Date(e.createdAtMillis))} | ${e.entryType} | ${e.invoiceNumber.ifBlank { "-" }} | ${BillingCalculator.formatInr(e.amount)} | ${e.note}"
+                val line = "${sdf.format(Date(e.createdAtMillis))} | ${e.entryType} | ${e.invoiceNumber.ifBlank { "-" }} | ${BillingCalculator.formatInr(e.amountPaise)} | ${e.note}"
                 canvas.drawText(line.take(92), MARGIN, y, bodyPaint)
                 y += 16f
             }

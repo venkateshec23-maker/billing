@@ -50,7 +50,7 @@ fun CustomersAndUdariScreen(
     shopQrUri: String,
     resolvedUpiInfo: Pair<String, String> = settings.ownerUpiId to settings.ownerUpiName,
     onSaveCustomer: (Customer, Boolean) -> Unit,
-    onRecordRepayment: (Customer, Invoice?, Double, String, Boolean, String) -> Unit
+    onRecordRepayment: (Customer, Invoice?, Long, String, Boolean, String) -> Unit
 ) {
     var selectedTab by remember(initialTab) { mutableStateOf(initialTab.coerceIn(0, 1)) } // 0 = All, 1 = Udari Due
     var searchQuery by remember { mutableStateOf("") }
@@ -58,18 +58,18 @@ fun CustomersAndUdariScreen(
     var isNewCustomer by remember { mutableStateOf(false) }
     var detailCustomer by remember { mutableStateOf<Customer?>(null) }
 
-    val totalOutstanding = remember(customers) {
-        customers.sumOf { it.outstandingUdari.coerceAtLeast(0.0) }
+    val totalOutstandingPaise = remember(customers) {
+        customers.sumOf { it.outstandingUdariPaise.coerceAtLeast(0L) }
     }
 
     val visibleCustomers = remember(customers, selectedTab, searchQuery) {
         customers.filter { c ->
-            (selectedTab == 0 || c.outstandingUdari > 0.01) &&
+            (selectedTab == 0 || c.outstandingUdariPaise > 0L) &&
                 (searchQuery.isBlank() ||
                     c.name.contains(searchQuery, ignoreCase = true) ||
                     c.mobile.contains(searchQuery, ignoreCase = true) ||
                     c.address.contains(searchQuery, ignoreCase = true))
-        }.sortedByDescending { if (selectedTab == 1) it.outstandingUdari else it.totalPurchases }
+        }.sortedByDescending { if (selectedTab == 1) it.outstandingUdariPaise else it.totalPurchasesPaise }
     }
 
     Box(
@@ -97,7 +97,7 @@ fun CustomersAndUdariScreen(
                             Column {
                                 Text("Total Outstanding Udari", style = MaterialTheme.typography.labelMedium, color = CrimsonUdari)
                                 Text(
-                                    BillingCalculator.formatInr(totalOutstanding),
+                                    BillingCalculator.formatInr(totalOutstandingPaise),
                                     style = MaterialTheme.typography.headlineSmall,
                                     color = CrimsonUdari,
                                     fontWeight = FontWeight.Bold
@@ -105,7 +105,7 @@ fun CustomersAndUdariScreen(
                             }
                             Surface(color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(10.dp)) {
                                 Text(
-                                    "${customers.count { it.outstandingUdari > 0.01 }} due",
+                                    "${customers.count { it.outstandingUdariPaise > 0L }} due",
                                     style = MaterialTheme.typography.labelLarge,
                                     color = CrimsonUdari,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
@@ -124,7 +124,7 @@ fun CustomersAndUdariScreen(
                             selected = selectedTab == 1,
                             onClick = { selectedTab = 1 },
                             shape = SegmentedButtonDefaults.itemShape(1, 2)
-                        ) { Text("Udari Due (${customers.count { it.outstandingUdari > 0.01 }})") }
+                        ) { Text("Udari Due (${customers.count { it.outstandingUdariPaise > 0L }})") }
                     }
 
                     OutlinedTextField(
@@ -204,15 +204,15 @@ fun CustomersAndUdariScreen(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                     Text(
-                                        "Total: ${BillingCalculator.formatInr(cust.totalPurchases)} • Paid: ${BillingCalculator.formatInr(cust.totalPaid)}",
+                                        "Total: ${BillingCalculator.formatInr(cust.totalPurchasesPaise)} • Paid: ${BillingCalculator.formatInr(cust.totalPaidPaise)}",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                                 Column(horizontalAlignment = Alignment.End) {
-                                    if (cust.outstandingUdari > 0.01) {
+                                    if (cust.outstandingUdariPaise > 0L) {
                                         Text(
-                                            BillingCalculator.formatInr(cust.outstandingUdari),
+                                            BillingCalculator.formatInr(cust.outstandingUdariPaise),
                                             style = MaterialTheme.typography.titleMedium,
                                             color = CrimsonUdari,
                                             fontWeight = FontWeight.Bold
@@ -268,7 +268,7 @@ fun CustomersAndUdariScreen(
                 it.customerId == freshCust.id &&
                     !it.draft &&
                     it.paymentStatus != PaymentStatus.CANCELLED.name &&
-                    it.balanceAmount > 0.01
+                    it.balanceAmountPaise > 0L
             }
         }
         CustomerUdariDetailDialog(
@@ -377,7 +377,7 @@ private fun CustomerUdariDetailDialog(
     shopQrUri: String,
     resolvedUpiInfo: Pair<String, String> = settings.ownerUpiId to settings.ownerUpiName,
     onEditCustomer: () -> Unit,
-    onRecordRepayment: (Invoice?, Double, String, Boolean, String) -> Unit,
+    onRecordRepayment: (Invoice?, Long, String, Boolean, String) -> Unit,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -425,20 +425,20 @@ private fun CustomerUdariDetailDialog(
                         Column {
                             Text("Outstanding Udari", style = MaterialTheme.typography.labelMedium, color = CrimsonUdari)
                             Text(
-                                BillingCalculator.formatInr(customer.outstandingUdari),
+                                BillingCalculator.formatInr(customer.outstandingUdariPaise),
                                 style = MaterialTheme.typography.titleLarge,
                                 color = CrimsonUdari,
                                 fontWeight = FontWeight.Bold
                             )
                         }
                         Column(horizontalAlignment = Alignment.End) {
-                            Text("Purchases: ${BillingCalculator.formatInr(customer.totalPurchases)}", style = MaterialTheme.typography.bodySmall)
-                            Text("Paid: ${BillingCalculator.formatInr(customer.totalPaid)}", style = MaterialTheme.typography.bodySmall, color = EmeraldPaid)
+                            Text("Purchases: ${BillingCalculator.formatInr(customer.totalPurchasesPaise)}", style = MaterialTheme.typography.bodySmall)
+                            Text("Paid: ${BillingCalculator.formatInr(customer.totalPaidPaise)}", style = MaterialTheme.typography.bodySmall, color = EmeraldPaid)
                         }
                     }
                 }
 
-                if (customer.outstandingUdari > 0.01) {
+                if (customer.outstandingUdariPaise > 0L) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         Button(
                             onClick = {
@@ -456,7 +456,7 @@ private fun CustomerUdariDetailDialog(
                                 val msg = buildString {
                                     appendLine("Namaskara ${customer.name},")
                                     appendLine("Friendly reminder from ${settings.shopNameEn}.")
-                                    appendLine("Your pending Udari balance is ${BillingCalculator.formatInr(customer.outstandingUdari)}.")
+                                    appendLine("Your pending Udari balance is ${BillingCalculator.formatInr(customer.outstandingUdariPaise)}.")
                                     appendLine("Thank you! Contact: ${settings.contacts}")
                                 }
                                 WhatsAppShareHelper.openWhatsAppChatWithText(context, customer.mobile, msg)
@@ -491,7 +491,7 @@ private fun CustomerUdariDetailDialog(
                             WhatsAppShareHelper.sharePdfFile(
                                 context,
                                 pdf,
-                                "Udari Statement for ${customer.name} (${BillingCalculator.formatInr(customer.outstandingUdari)} due) — ${settings.shopNameEn}",
+                                "Udari Statement for ${customer.name} (${BillingCalculator.formatInr(customer.outstandingUdariPaise)} due) — ${settings.shopNameEn}",
                                 "Share Customer Statement"
                             )
                         },
@@ -519,7 +519,7 @@ private fun CustomerUdariDetailDialog(
                                 Column {
                                     Text(inv.invoiceNumber, style = MaterialTheme.typography.labelLarge)
                                     Text(
-                                        "Total: ${BillingCalculator.formatInr(inv.grandTotal)} • Due: ${BillingCalculator.formatInr(inv.balanceAmount)}",
+                                        "Total: ${BillingCalculator.formatInr(inv.grandTotalPaise)} • Due: ${BillingCalculator.formatInr(inv.balanceAmountPaise)}",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = CrimsonUdari
                                     )
@@ -570,7 +570,7 @@ private fun CustomerUdariDetailDialog(
                                     Text(sdf.format(Date(entry.createdAtMillis)), style = MaterialTheme.typography.labelSmall, color = MutedBronze)
                                 }
                                 Text(
-                                    BillingCalculator.formatInr(entry.amount),
+                                    BillingCalculator.formatInr(entry.amountPaise),
                                     style = MaterialTheme.typography.titleSmall,
                                     color = color,
                                     fontWeight = FontWeight.Bold
@@ -606,21 +606,21 @@ fun RepaymentDialog(
     settings: ShopSettings,
     shopQrUri: String,
     resolvedUpiInfo: Pair<String, String> = settings.ownerUpiId to settings.ownerUpiName,
-    onConfirm: (Double, String, Boolean, String) -> Unit,
+    onConfirm: (Long, String, Boolean, String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val maxDue = invoice?.balanceAmount ?: customer.outstandingUdari
-    var amountText by remember { mutableStateOf(if (maxDue > 0) maxDue.toString() else "") }
+    val maxDuePaise = invoice?.balanceAmountPaise ?: customer.outstandingUdariPaise
+    var amountText by remember { mutableStateOf(BillingCalculator.paiseToInputString(maxDuePaise)) }
     var method by remember { mutableStateOf("CASH") }
     var upiConfirmed by remember { mutableStateOf(false) }
     var note by remember { mutableStateOf("") }
-    var qrMode by remember { mutableStateOf(1) } // Default Fixed-Amount UPI QR
+    var qrMode by remember { mutableStateOf(1) }
 
-    val amount = amountText.toDoubleOrNull() ?: 0.0
+    val amountPaise = BillingCalculator.rupeesTextToPaise(amountText)
     val activeUpiId = resolvedUpiInfo.first
     val activeUpiName = resolvedUpiInfo.second.ifBlank { settings.shopNameEn }
-    val dynamicQr = remember(activeUpiId, activeUpiName, amount) {
-        val uri = UpiQrGenerator.buildUpiUri(activeUpiId, activeUpiName, amount, "Udari Repayment")
+    val dynamicQr = remember(activeUpiId, activeUpiName, amountPaise) {
+        val uri = UpiQrGenerator.buildUpiUri(activeUpiId, activeUpiName, amountPaise, "Udari Repayment")
         UpiQrGenerator.generateQrBitmap(uri, 380)
     }
 
@@ -634,7 +634,7 @@ fun RepaymentDialog(
             ) {
                 Text("Customer: ${customer.name}")
                 if (invoice != null) {
-                    Text("For Bill: ${invoice.invoiceNumber} (Due: ${BillingCalculator.formatInr(invoice.balanceAmount)})", style = MaterialTheme.typography.bodySmall)
+                    Text("For Bill: ${invoice.invoiceNumber} (Due: ${BillingCalculator.formatInr(invoice.balanceAmountPaise)})", style = MaterialTheme.typography.bodySmall)
                 }
                 OutlinedTextField(
                     value = amountText,
@@ -675,7 +675,7 @@ fun RepaymentDialog(
                             )
                         }
                         Text(
-                            "Locked Amount: ${BillingCalculator.formatInr(amount)} ($activeUpiId)",
+                            "Locked Amount: ${BillingCalculator.formatInr(amountPaise)} ($activeUpiId)",
                             style = MaterialTheme.typography.labelSmall,
                             color = EmeraldPaid,
                             fontWeight = FontWeight.SemiBold,
@@ -712,8 +712,8 @@ fun RepaymentDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onConfirm(amount, method, upiConfirmed, note) },
-                enabled = amount > 0.0 && (method != "UPI" || upiConfirmed),
+                onClick = { onConfirm(amountPaise, method, upiConfirmed, note) },
+                enabled = amountPaise > 0L && (method != "UPI" || upiConfirmed),
                 modifier = Modifier.testTag("confirm_repayment_button")
             ) { Text("Record Payment") }
         },

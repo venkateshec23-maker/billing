@@ -31,20 +31,23 @@ fun VarietyAndScaleEntryDialog(
     preselectedVariantId: String,
     activeTier: PriceTier,
     precision: Int,
+    isOwner: Boolean,
+    maxStaffDiscountPercent: Int,
     existingCartItems: List<CartItem>,
-    onSaveInlineRate: (product: Product, variantId: String?, newRetailRate: Double, onSaved: (Product) -> Unit) -> Unit,
-    onQuickAddVariety: (product: Product, varietyName: String, retailRate: Double, wholesaleRate: Double, barcode: String, onSaved: (Product, ProductVariant) -> Unit) -> Unit,
+    onSaveInlineRate: (product: Product, variant: ProductVariant?, newRetailRatePaise: Long, onSaved: (Product, ProductVariant?) -> Unit) -> Unit,
+    onQuickAddVariety: (product: Product, varietyName: String, retailRatePaise: Long, wholesaleRatePaise: Long, barcode: String, onSaved: (Product, ProductVariant) -> Unit) -> Unit,
     onConfirm: (
         product: Product,
         quantity: Double,
-        itemDiscount: Double,
-        variantId: String,
-        variantName: String,
+        itemDiscountPaise: Long,
+        variant: ProductVariant?,
         weightEntriesKg: List<Double>,
-        tareWeightKg: Double
+        tareWeightKg: Double,
+        serialNumber: String
     ) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val s = LocalAppStrings.current
     val liveProduct = remember(allProducts, initialProduct) {
         allProducts.firstOrNull { it.id == initialProduct.id } ?: initialProduct
     }
@@ -71,22 +74,27 @@ fun VarietyAndScaleEntryDialog(
     val selectedVariant = remember(liveProduct, selectedVariantId) {
         liveProduct.findVariant(selectedVariantId)
     }
-    val activeRate = remember(liveProduct, selectedVariantId, activeTier) {
-        liveProduct.rateForTier(activeTier, selectedVariantId)
+    val activeRatePaise = remember(liveProduct, selectedVariantId, activeTier) {
+        liveProduct.rateForTierPaise(activeTier, selectedVariantId)
     }
 
     val isWeight = liveProduct.isWeightUnit()
 
-    // Inline rate editor state
+    // Inline rate editor state (OWNER ONLY)
     var showEditRate by remember { mutableStateOf(false) }
-    var editRateText by remember(activeRate, selectedVariantId) {
-        mutableStateOf(if (activeRate > 0.0) activeRate.toString() else "")
+    var editRateText by remember(activeRatePaise, selectedVariantId) {
+        mutableStateOf(BillingCalculator.paiseToInputString(activeRatePaise))
     }
 
-    // Inline add new variety state
+    // Inline add new variety state (OWNER ONLY)
     var showAddVariety by remember { mutableStateOf(false) }
     var newVarName by remember { mutableStateOf("") }
     var newVarRateText by remember { mutableStateOf("") }
+
+    // Serial number (optional, used for warranty lookup)
+    var serialNumber by remember(existingLine) {
+        mutableStateOf(existingLine?.serialNumber.orEmpty())
+    }
 
     // Weight state: separate kg + g boxes, optional tare, multi-weight entries
     var kgText by remember(existingLine) {
@@ -119,9 +127,7 @@ fun VarietyAndScaleEntryDialog(
         mutableStateOf((existingLine?.tareWeightKg ?: 0.0) > 0.0001)
     }
     var tareKgText by remember(existingLine) {
-        mutableStateOf(
-            existingLine?.tareWeightKg?.takeIf { it >= 1.0 }?.toInt()?.toString() ?: ""
-        )
+        mutableStateOf(existingLine?.tareWeightKg?.takeIf { it >= 1.0 }?.toInt()?.toString() ?: "")
     }
     var tareGramsText by remember(existingLine) {
         mutableStateOf(
@@ -144,12 +150,9 @@ fun VarietyAndScaleEntryDialog(
     }
 
     var itemDiscountText by remember(existingLine) {
-        mutableStateOf(
-            if ((existingLine?.itemDiscount ?: 0.0) > 0.0) existingLine?.itemDiscount.toString() else ""
-        )
+        mutableStateOf(BillingCalculator.paiseToInputString(existingLine?.itemDiscountPaise ?: 0L))
     }
 
-    // Derived scale calculations updating live on every keystroke
     val typedGrossKg = remember(kgText, gramsText, precision) {
         val kgVal = kgText.toDoubleOrNull() ?: 0.0
         val gVal = gramsText.toDoubleOrNull() ?: 0.0
@@ -177,9 +180,15 @@ fun VarietyAndScaleEntryDialog(
         }
     }
 
-    val grossAmount = BillingCalculator.roundToDecimals(netQty * activeRate, 2)
-    val itemDiscount = (itemDiscountText.toDoubleOrNull() ?: 0.0).coerceIn(0.0, grossAmount)
-    val netPreview = (grossAmount - itemDiscount).coerceAtLeast(0.0)
+    val grossPaise = remember(netQty, activeRatePaise) {
+        BillingCalculator.lineGrossPaise(netQty, activeRatePaise)
+    }
+    val rawDiscPaise = BillingCalculator.rupeesTextToPaise(itemDiscountText).coerceIn(0L, grossPaise)
+    val staffMaxDiscPaise = remember(grossPaise, maxStaffDiscountPercent) {
+        BillingCalculator.maxDiscountAllowedPaise(grossPaise, maxStaffDiscountPercent)
+    }
+    val exceedsStaffCap = !isOwner && rawDiscPaise > staffMaxDiscPaise
+    val netPreviewPaise = (grossPaise - rawDiscPaise).coerceAtLeast(0L)
 
     Dialog(onDismissRequest = onDismiss) {
         Card(
@@ -206,9 +215,19 @@ fun VarietyAndScaleEntryDialog(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
+                        if (liveProduct.warrantyMonths > 0) {
+                            Surface(color = EmeraldPaidContainer, shape = RoundedCornerShape(6.dp)) {
+                                Text(
+                                    "${s.warrantyLabel}: ${liveProduct.warrantyMonths} months",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = EmeraldPaid,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
                     }
                     IconButton(onClick = onDismiss) {
-                        Icon(Icons.Default.Close, contentDescription = "Close dialog")
+                        Icon(Icons.Default.Close, contentDescription = s.closeButton)
                     }
                 }
 
@@ -220,17 +239,19 @@ fun VarietyAndScaleEntryDialog(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            if (activeVarieties.isNotEmpty()) "Select Variety / Grade" else "Varieties (Optional)",
+                            if (activeVarieties.isNotEmpty()) "Select Variety / Grade" else "Varieties",
                             style = MaterialTheme.typography.labelLarge,
                             color = EspressoInk
                         )
-                        TextButton(
-                            onClick = { showAddVariety = !showAddVariety },
-                            modifier = Modifier.heightIn(min = 48.dp).testTag("dialog_add_variety_toggle")
-                        ) {
-                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(if (showAddVariety) "Cancel" else "+ New Variety")
+                        if (isOwner) {
+                            TextButton(
+                                onClick = { showAddVariety = !showAddVariety },
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("dialog_add_variety_toggle")
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(if (showAddVariety) s.cancelButton else "+ Variety")
+                            }
                         }
                     }
 
@@ -240,7 +261,7 @@ fun VarietyAndScaleEntryDialog(
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             activeVarieties.forEach { variant ->
-                                val vRate = variant.rateForTier(activeTier)
+                                val vRate = variant.rateForTierPaise(activeTier)
                                 FilterChip(
                                     selected = selectedVariantId == variant.id,
                                     onClick = { selectedVariantId = variant.id },
@@ -254,8 +275,8 @@ fun VarietyAndScaleEntryDialog(
                     }
                 }
 
-                // Inline Quick-Add Variety Box (Both Owner & Staff)
-                AnimatedVisibility(visible = showAddVariety) {
+                // Inline Quick-Add Variety Box (OWNER ONLY)
+                AnimatedVisibility(visible = showAddVariety && isOwner) {
                     Surface(
                         color = SoftGoldContainer,
                         shape = RoundedCornerShape(12.dp),
@@ -281,11 +302,11 @@ fun VarietyAndScaleEntryDialog(
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth().testTag("inline_new_variety_rate")
                             )
+                            val rPaise = BillingCalculator.rupeesTextToPaise(newVarRateText)
                             Button(
                                 onClick = {
-                                    val r = newVarRateText.toDoubleOrNull() ?: 0.0
-                                    if (newVarName.isNotBlank() && r > 0.0) {
-                                        onQuickAddVariety(liveProduct, newVarName.trim(), r, 0.0, "") { _, created ->
+                                    if (newVarName.isNotBlank() && rPaise > 0L) {
+                                        onQuickAddVariety(liveProduct, newVarName.trim(), rPaise, 0L, "") { _, created ->
                                             selectedVariantId = created.id
                                             showAddVariety = false
                                             newVarName = ""
@@ -293,8 +314,8 @@ fun VarietyAndScaleEntryDialog(
                                         }
                                     }
                                 },
-                                enabled = newVarName.isNotBlank() && (newVarRateText.toDoubleOrNull() ?: 0.0) > 0.0,
-                                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("inline_save_variety_button")
+                                enabled = newVarName.isNotBlank() && rPaise > 0L,
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("inline_save_variety_button")
                             ) {
                                 Text("Save Variety & Select")
                             }
@@ -302,7 +323,7 @@ fun VarietyAndScaleEntryDialog(
                     }
                 }
 
-                // Fixed Rate Banner + Inline Rate Edit
+                // Fixed Rate Banner + Owner-only Inline Rate Edit
                 Surface(
                     color = SaffronContainer,
                     shape = RoundedCornerShape(12.dp),
@@ -321,26 +342,35 @@ fun VarietyAndScaleEntryDialog(
                                     color = OnSaffronContainer
                                 )
                                 Text(
-                                    "${BillingCalculator.formatInr(activeRate)} / ${liveProduct.unit}",
+                                    "${BillingCalculator.formatInr(activeRatePaise)} / ${liveProduct.unit}",
                                     style = MaterialTheme.typography.titleMedium,
                                     color = SaffronDeep,
                                     fontWeight = FontWeight.Bold
                                 )
                             }
-                            TextButton(
-                                onClick = {
-                                    editRateText = if (activeRate > 0.0) activeRate.toString() else ""
-                                    showEditRate = !showEditRate
-                                },
-                                modifier = Modifier.heightIn(min = 48.dp).testTag("inline_edit_rate_button")
-                            ) {
-                                Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text(if (showEditRate) "Cancel" else "Edit Rate")
+                            if (isOwner) {
+                                TextButton(
+                                    onClick = {
+                                        editRateText = BillingCalculator.paiseToInputString(activeRatePaise)
+                                        showEditRate = !showEditRate
+                                    },
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("inline_edit_rate_button")
+                                ) {
+                                    Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(if (showEditRate) s.cancelButton else "Edit Rate")
+                                }
+                            } else {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(14.dp), tint = OnSaffronContainer)
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(s.ownerRateOnlyHint, style = MaterialTheme.typography.labelSmall, color = OnSaffronContainer)
+                                }
                             }
                         }
 
-                        AnimatedVisibility(visible = showEditRate) {
+                        AnimatedVisibility(visible = showEditRate && isOwner) {
+                            val newPaise = BillingCalculator.rupeesTextToPaise(editRateText)
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -356,17 +386,16 @@ fun VarietyAndScaleEntryDialog(
                                 )
                                 Button(
                                     onClick = {
-                                        val r = editRateText.toDoubleOrNull() ?: 0.0
-                                        if (r > 0.0) {
-                                            onSaveInlineRate(liveProduct, selectedVariantId.ifBlank { null }, r) {
+                                        if (newPaise > 0L) {
+                                            onSaveInlineRate(liveProduct, selectedVariant, newPaise) { _, _ ->
                                                 showEditRate = false
                                             }
                                         }
                                     },
-                                    enabled = (editRateText.toDoubleOrNull() ?: 0.0) > 0.0,
-                                    modifier = Modifier.height(48.dp).testTag("inline_save_rate_button")
+                                    enabled = newPaise > 0L,
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("inline_save_rate_button")
                                 ) {
-                                    Text("Save")
+                                    Text(s.saveButton)
                                 }
                             }
                         }
@@ -374,7 +403,6 @@ fun VarietyAndScaleEntryDialog(
                 }
 
                 if (isWeight) {
-                    // Separate KG & Grams scale reading inputs
                     Text("Scale Reading (kg + grams)", style = MaterialTheme.typography.labelLarge)
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -400,7 +428,6 @@ fun VarietyAndScaleEntryDialog(
                         )
                     }
 
-                    // Quick Presets
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -420,7 +447,6 @@ fun VarietyAndScaleEntryDialog(
                         }
                     }
 
-                    // Add Multiple Weighed Pieces + Tare Toggle
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.fillMaxWidth()
@@ -434,11 +460,11 @@ fun VarietyAndScaleEntryDialog(
                                 }
                             },
                             enabled = typedGrossKg > 0.0001,
-                            modifier = Modifier.weight(1f).height(48.dp).testTag("add_weight_reading_button")
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("add_weight_reading_button")
                         ) {
                             Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("Add Another Weight")
+                            Text(s.addWeightButton)
                         }
                         FilterChip(
                             selected = showTareRow,
@@ -447,7 +473,7 @@ fun VarietyAndScaleEntryDialog(
                             leadingIcon = {
                                 Icon(Icons.Default.Scale, contentDescription = null, modifier = Modifier.size(16.dp))
                             },
-                            modifier = Modifier.height(48.dp).testTag("tare_toggle_chip")
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("tare_toggle_chip")
                         )
                     }
 
@@ -551,9 +577,28 @@ fun VarietyAndScaleEntryDialog(
                     value = itemDiscountText,
                     onValueChange = { itemDiscountText = it },
                     label = { Text("Item Discount ₹ (optional)") },
+                    isError = exceedsStaffCap,
+                    supportingText = if (exceedsStaffCap) {
+                        {
+                            Text(
+                                String.format(s.staffDiscountCapWarning, maxStaffDiscountPercent) +
+                                    " (max ${BillingCalculator.formatInr(staffMaxDiscPaise)})",
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    } else null,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().testTag("item_discount_input")
+                )
+
+                OutlinedTextField(
+                    value = serialNumber,
+                    onValueChange = { serialNumber = it },
+                    label = { Text(s.serialNumberLabel) },
+                    leadingIcon = { Icon(Icons.Default.ConfirmationNumber, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("item_serial_input")
                 )
 
                 // Live Saffron & Gold Total Preview Box
@@ -574,12 +619,12 @@ fun VarietyAndScaleEntryDialog(
                             )
                         }
                         Text(
-                            "${if (isWeight) "Net Weight" else "Quantity"}: ${BillingCalculator.formatQuantity(netQty, liveProduct.unit, precision)} × ${BillingCalculator.formatInr(activeRate)}",
+                            "${if (isWeight) "Net Weight" else "Quantity"}: ${BillingCalculator.formatQuantity(netQty, liveProduct.unit, precision)} × ${BillingCalculator.formatInr(activeRatePaise)}",
                             style = MaterialTheme.typography.bodyMedium,
                             color = EspressoInk
                         )
                         Text(
-                            "Line Total: ${BillingCalculator.formatInr(netPreview)}",
+                            "Line Total: ${BillingCalculator.formatInr(netPreviewPaise)}",
                             style = MaterialTheme.typography.titleLarge,
                             color = SaffronDeep,
                             fontWeight = FontWeight.Bold,
@@ -591,28 +636,28 @@ fun VarietyAndScaleEntryDialog(
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                     OutlinedButton(
                         onClick = onDismiss,
-                        modifier = Modifier.weight(1f).height(48.dp)
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                     ) {
-                        Text("Cancel")
+                        Text(s.cancelButton)
                     }
                     Button(
                         onClick = {
                             onConfirm(
                                 liveProduct,
                                 netQty,
-                                itemDiscount,
-                                selectedVariantId,
-                                selectedVariant?.name.orEmpty(),
+                                rawDiscPaise,
+                                selectedVariant,
                                 if (isWeight) allReadings else emptyList(),
-                                if (isWeight) tareKg else 0.0
+                                if (isWeight) tareKg else 0.0,
+                                serialNumber.trim()
                             )
                         },
-                        enabled = netQty > 0.0 && activeRate > 0.0,
+                        enabled = netQty > 0.0 && activeRatePaise > 0L && !exceedsStaffCap,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = SaffronPrimary,
                             contentColor = Color.White
                         ),
-                        modifier = Modifier.weight(1.3f).height(48.dp).testTag("confirm_add_item_button")
+                        modifier = Modifier.weight(1.3f).heightIn(min = 48.dp).testTag("confirm_add_item_button")
                     ) {
                         Text("Add to Cart", fontWeight = FontWeight.Bold)
                     }
@@ -622,6 +667,7 @@ fun VarietyAndScaleEntryDialog(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun QuickAddVarietyDialog(
     products: List<Product>,
@@ -629,15 +675,16 @@ fun QuickAddVarietyDialog(
     onAddVarietyToExisting: (
         product: Product,
         varietyName: String,
-        retailRate: Double,
-        wholesaleRate: Double,
+        retailRatePaise: Long,
+        wholesaleRatePaise: Long,
         barcode: String,
         onSaved: (Product, ProductVariant) -> Unit
     ) -> Unit,
     onCreateNewProduct: (product: Product, onSaved: (Product) -> Unit) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var mode by remember { mutableStateOf(0) } // 0 = New Product + Variety, 1 = Add Variety to Existing
+    val s = LocalAppStrings.current
+    var mode by remember { mutableStateOf(0) }
     var selectedExisting by remember { mutableStateOf(products.firstOrNull { it.active }) }
     var productSearch by remember { mutableStateOf("") }
 
@@ -647,6 +694,9 @@ fun QuickAddVarietyDialog(
     var varietyName by remember { mutableStateOf("") }
     var retailRateText by remember { mutableStateOf("") }
     var wholesaleRateText by remember { mutableStateOf("") }
+    var gstRateText by remember { mutableStateOf("") }
+    var hsnCode by remember { mutableStateOf("") }
+    var warrantyMonthsText by remember { mutableStateOf("") }
     var barcode by remember { mutableStateOf("") }
 
     val matchingExisting = remember(products, productSearch) {
@@ -656,14 +706,14 @@ fun QuickAddVarietyDialog(
     }
 
     Dialog(onDismissRequest = onDismiss) {
-        Card(shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth().heightIn(max = 660.dp)) {
+        Card(shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth().heightIn(max = 680.dp)) {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()).padding(18.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text("Quick Add Item / Variety", style = MaterialTheme.typography.titleLarge, color = SaffronDeep)
                 Text(
-                    "Save new items, grades, gauges, or brands with their fixed per-kg rate right at the counter.",
+                    "Save new items, grades, gauges, or brands with their fixed per-kg or per-piece rate.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -691,8 +741,8 @@ fun QuickAddVarietyDialog(
                     )
 
                     Text("Category", style = MaterialTheme.typography.labelMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        categories.take(4).forEach { cat ->
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        categories.forEach { cat ->
                             FilterChip(
                                 selected = selectedCategory?.id == cat.id,
                                 onClick = { selectedCategory = cat },
@@ -702,7 +752,7 @@ fun QuickAddVarietyDialog(
                     }
 
                     Text("Billing Unit", style = MaterialTheme.typography.labelMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf("kg", "g", "pcs", "box", "set").forEach { u ->
                             FilterChip(
                                 selected = selectedUnit == u,
@@ -711,6 +761,32 @@ fun QuickAddVarietyDialog(
                             )
                         }
                     }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = gstRateText,
+                            onValueChange = { gstRateText = it },
+                            label = { Text(s.gstPercentLabel) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = hsnCode,
+                            onValueChange = { hsnCode = it },
+                            label = { Text(s.hsnCodeLabel) },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    OutlinedTextField(
+                        value = warrantyMonthsText,
+                        onValueChange = { if (it.all(Char::isDigit)) warrantyMonthsText = it },
+                        label = { Text(s.warrantyMonthsLabel) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 } else {
                     OutlinedTextField(
                         value = productSearch,
@@ -731,7 +807,7 @@ fun QuickAddVarietyDialog(
                 OutlinedTextField(
                     value = varietyName,
                     onValueChange = { varietyName = it },
-                    label = { Text(if (mode == 0) "Grade / Gauge / Brand Variety (optional)" else "New Variety Name *") },
+                    label = { Text(if (mode == 0) "Grade / Gauge / Brand (optional)" else "New Variety Name *") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("quick_add_variety_name")
                 )
@@ -763,16 +839,16 @@ fun QuickAddVarietyDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                val retailVal = retailRateText.toDoubleOrNull() ?: 0.0
-                val wholesaleVal = wholesaleRateText.toDoubleOrNull() ?: 0.0
-                val canSave = retailVal > 0.0 && (
+                val retailPaise = BillingCalculator.rupeesTextToPaise(retailRateText)
+                val wholesalePaise = BillingCalculator.rupeesTextToPaise(wholesaleRateText)
+                val canSave = retailPaise > 0L && (
                     (mode == 0 && productName.isNotBlank()) ||
-                    (mode == 1 && selectedExisting != null && varietyName.isNotBlank())
-                )
+                        (mode == 1 && selectedExisting != null && varietyName.isNotBlank())
+                    )
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f).height(48.dp)) {
-                        Text("Cancel")
+                    OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
+                        Text(s.cancelButton)
                     }
                     Button(
                         onClick = {
@@ -783,8 +859,8 @@ fun QuickAddVarietyDialog(
                                         ProductVariant(
                                             id = "var_1",
                                             name = varietyName.trim(),
-                                            retailRate = retailVal,
-                                            wholesaleRate = wholesaleVal,
+                                            retailRatePaise = retailPaise,
+                                            wholesaleRatePaise = wholesalePaise,
                                             barcode = barcode.trim(),
                                             active = true
                                         )
@@ -795,8 +871,11 @@ fun QuickAddVarietyDialog(
                                     categoryId = cat?.id ?: "cat_0_steel",
                                     categoryName = cat?.name ?: "STEEL",
                                     unit = selectedUnit,
-                                    retailRate = retailVal,
-                                    wholesaleRate = wholesaleVal,
+                                    retailRatePaise = retailPaise,
+                                    wholesaleRatePaise = wholesalePaise,
+                                    hsnCode = hsnCode.trim(),
+                                    gstRate = gstRateText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0,
+                                    warrantyMonths = warrantyMonthsText.toIntOrNull()?.coerceAtLeast(0) ?: 0,
                                     barcode = if (initialVarieties.isEmpty()) barcode.trim() else "",
                                     varieties = initialVarieties,
                                     trackStock = false,
@@ -808,15 +887,15 @@ fun QuickAddVarietyDialog(
                                     onAddVarietyToExisting(
                                         target,
                                         varietyName.trim(),
-                                        retailVal,
-                                        wholesaleVal,
+                                        retailPaise,
+                                        wholesalePaise,
                                         barcode.trim()
                                     ) { _, _ -> }
                                 }
                             }
                         },
                         enabled = canSave,
-                        modifier = Modifier.weight(1.3f).height(48.dp).testTag("quick_add_save_button")
+                        modifier = Modifier.weight(1.3f).heightIn(min = 48.dp).testTag("quick_add_save_button")
                     ) {
                         Text("Save & Weigh")
                     }

@@ -1,13 +1,13 @@
 package com.example.model
 
-import androidx.annotation.Keep
-import com.google.firebase.Timestamp
-import com.google.firebase.firestore.DocumentId
-import com.google.firebase.firestore.IgnoreExtraProperties
-import com.google.firebase.firestore.ServerTimestamp
 import kotlinx.serialization.Serializable
 
 enum class UserRole { OWNER, STAFF }
+enum class AppLanguage(val label: String) {
+    ENGLISH("English"),
+    KANNADA("ಕನ್ನಡ")
+}
+
 enum class DeviceCode { D1, D2, D3 }
 enum class PriceTier(val label: String) {
     RETAIL("Retail"),
@@ -40,7 +40,7 @@ enum class PaymentStatus(val label: String) {
 
 enum class UdariEntryType { CREDIT_DEBIT, REPAYMENT, REVERSAL }
 enum class AdjustmentType { OPENING, PURCHASE, CORRECTION }
-enum class SyncState { SYNCED, PENDING, CONFLICT }
+enum class WarrantyStatus { NONE, IN_WARRANTY, EXPIRED }
 
 inline fun <reified T : Enum<T>> safeEnum(raw: String?, fallback: T): T {
     if (raw.isNullOrBlank()) return fallback
@@ -53,39 +53,15 @@ sealed interface UiState<out T> {
     data class Error(val message: String) : UiState<Nothing>
 }
 
-@Keep
-@IgnoreExtraProperties
-data class UserProfile(
-    @DocumentId val id: String = "",
-    val userId: String = "",
-    val email: String = "",
-    val displayName: String = "",
-    val activeShopId: String = "",
-    val role: String = UserRole.OWNER.name,
-    val deviceCode: String = DeviceCode.D1.name,
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
-)
+sealed interface PosSessionState {
+    data object Loading : PosSessionState
+    data object OwnerPinSetup : PosSessionState
+    data class Locked(val hasStaffPin: Boolean) : PosSessionState
+    data class Unlocked(val role: UserRole) : PosSessionState
+}
 
-@Keep
-@IgnoreExtraProperties
-data class ShopWorkspace(
-    @DocumentId val id: String = "",
-    val name: String = "Shree Sai Steels and Gifts",
-    val ownerUid: String = "",
-    val joinCode: String = "",
-    val memberUids: List<String> = emptyList(),
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
-)
-
-@Keep
-@IgnoreExtraProperties
 data class ShopSettings(
-    @DocumentId val id: String = "",
-    val shopId: String = "",
-    val ownerUid: String = "",
-    val memberUids: List<String> = emptyList(),
+    val shopId: String = DEFAULT_SHOP_ID,
     val shopNameEn: String = "Shree Sai Steels and Gifts",
     val shopNameKn: String = "ಶ್ರೀ ಸಾಯಿ ಸ್ಟೀಲ್ಸ್ ಅಂಡ್ ಗಿಫ್ಟ್ಸ್",
     val address: String = "C.P. Bazar, Barkur Chowk, Sirsi (U.K.), Karnataka - 581401",
@@ -98,67 +74,59 @@ data class ShopSettings(
     val ownerUpiId: String = "",
     val ownerUpiName: String = "Shree Sai Steels and Gifts",
     val shopQrLabel: String = "Shop Counter UPI QR",
-    val pinHash: String = "",
-    val pinSalt: String = "",
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
-)
+    val ownerPinHash: String = "",
+    val ownerPinSalt: String = "",
+    val staffPinHash: String = "",
+    val staffPinSalt: String = "",
+    val maxStaffDiscountPercent: Int = 10,
+    val autoLockMinutes: Int = 5,
+    val uiLanguage: String = AppLanguage.ENGLISH.name,
+    val updatedAtMillis: Long = 0L
+) {
+    companion object {
+        const val DEFAULT_SHOP_ID = "shree_sai_local"
+    }
+}
 
-@Keep
-@IgnoreExtraProperties
 data class Category(
-    @DocumentId val id: String = "",
-    val shopId: String = "",
-    val ownerUid: String = "",
-    val memberUids: List<String> = emptyList(),
+    val id: String = "",
+    val shopId: String = ShopSettings.DEFAULT_SHOP_ID,
     val name: String = "",
     val sortOrder: Int = 0,
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    val updatedAtMillis: Long = 0L
 )
 
-@Keep
-@IgnoreExtraProperties
 data class Subcategory(
-    @DocumentId val id: String = "",
-    val shopId: String = "",
-    val ownerUid: String = "",
-    val memberUids: List<String> = emptyList(),
+    val id: String = "",
+    val shopId: String = ShopSettings.DEFAULT_SHOP_ID,
     val categoryId: String = "",
     val name: String = "",
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    val updatedAtMillis: Long = 0L
 )
 
-@Keep
-@IgnoreExtraProperties
 @Serializable
 data class ProductVariant(
     val id: String = "",
     val name: String = "",
-    val retailRate: Double = 0.0,
-    val wholesaleRate: Double = 0.0,
-    val regularRate: Double = 0.0,
-    val specialRate: Double = 0.0,
-    val purchaseCost: Double = 0.0,
+    val retailRatePaise: Long = 0L,
+    val wholesaleRatePaise: Long = 0L,
+    val regularRatePaise: Long = 0L,
+    val specialRatePaise: Long = 0L,
+    val purchaseCostPaise: Long = 0L,
     val barcode: String = "",
     val active: Boolean = true
 ) {
-    fun rateForTier(tier: PriceTier): Double = when (tier) {
-        PriceTier.RETAIL -> retailRate
-        PriceTier.WHOLESALE -> if (wholesaleRate > 0.0) wholesaleRate else retailRate
-        PriceTier.REGULAR -> if (regularRate > 0.0) regularRate else retailRate
-        PriceTier.SPECIAL -> if (specialRate > 0.0) specialRate else retailRate
+    fun rateForTierPaise(tier: PriceTier): Long = when (tier) {
+        PriceTier.RETAIL -> retailRatePaise
+        PriceTier.WHOLESALE -> if (wholesaleRatePaise > 0L) wholesaleRatePaise else retailRatePaise
+        PriceTier.REGULAR -> if (regularRatePaise > 0L) regularRatePaise else retailRatePaise
+        PriceTier.SPECIAL -> if (specialRatePaise > 0L) specialRatePaise else retailRatePaise
     }
 }
 
-@Keep
-@IgnoreExtraProperties
 data class Product(
-    @DocumentId val id: String = "",
-    val shopId: String = "",
-    val ownerUid: String = "",
-    val memberUids: List<String> = emptyList(),
+    val id: String = "",
+    val shopId: String = ShopSettings.DEFAULT_SHOP_ID,
     val name: String = "",
     val kannadaName: String = "",
     val categoryId: String = "",
@@ -166,14 +134,15 @@ data class Product(
     val subcategoryId: String = "",
     val subcategoryName: String = "",
     val unit: String = "kg",
-    val retailRate: Double = 0.0,
-    val wholesaleRate: Double = 0.0,
-    val regularRate: Double = 0.0,
-    val specialRate: Double = 0.0,
-    val purchaseCost: Double = 0.0,
+    val retailRatePaise: Long = 0L,
+    val wholesaleRatePaise: Long = 0L,
+    val regularRatePaise: Long = 0L,
+    val specialRatePaise: Long = 0L,
+    val purchaseCostPaise: Long = 0L,
     val hsnCode: String = "",
     val gstRate: Double = 0.0,
     val barcode: String = "",
+    val warrantyMonths: Int = 0,
     val varieties: List<ProductVariant> = emptyList(),
     val trackStock: Boolean = true,
     val currentStock: Double = 0.0,
@@ -181,8 +150,7 @@ data class Product(
     val soldStock: Double = 0.0,
     val lowStockThreshold: Double = 5.0,
     val active: Boolean = true,
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    val updatedAtMillis: Long = 0L
 ) {
     fun effectiveVarieties(): List<ProductVariant> = varieties.filter { it.active && it.name.isNotBlank() }
 
@@ -197,30 +165,30 @@ data class Product(
         return varieties.firstOrNull { it.active && it.barcode.equals(clean, ignoreCase = true) }
     }
 
-    fun rateForTier(tier: PriceTier): Double = when (tier) {
-        PriceTier.RETAIL -> retailRate
-        PriceTier.WHOLESALE -> if (wholesaleRate > 0.0) wholesaleRate else retailRate
-        PriceTier.REGULAR -> if (regularRate > 0.0) regularRate else retailRate
-        PriceTier.SPECIAL -> if (specialRate > 0.0) specialRate else retailRate
+    fun rateForTierPaise(tier: PriceTier): Long = when (tier) {
+        PriceTier.RETAIL -> retailRatePaise
+        PriceTier.WHOLESALE -> if (wholesaleRatePaise > 0L) wholesaleRatePaise else retailRatePaise
+        PriceTier.REGULAR -> if (regularRatePaise > 0L) regularRatePaise else retailRatePaise
+        PriceTier.SPECIAL -> if (specialRatePaise > 0L) specialRatePaise else retailRatePaise
     }
 
-    fun rateForTier(tier: PriceTier, variantId: String?): Double {
+    fun rateForTierPaise(tier: PriceTier, variantId: String?): Long {
         val v = findVariant(variantId)
-        return if (v != null) v.rateForTier(tier) else rateForTier(tier)
+        return if (v != null) v.rateForTierPaise(tier) else rateForTierPaise(tier)
     }
 
     fun hasMultipleRates(): Boolean = effectiveVarieties().size > 1
 
-    fun minActiveRate(tier: PriceTier): Double {
+    fun minActiveRatePaise(tier: PriceTier): Long {
         val activeVars = effectiveVarieties()
-        if (activeVars.isEmpty()) return rateForTier(tier)
-        return activeVars.minOf { it.rateForTier(tier) }
+        if (activeVars.isEmpty()) return rateForTierPaise(tier)
+        return activeVars.minOf { it.rateForTierPaise(tier) }
     }
 
-    fun maxActiveRate(tier: PriceTier): Double {
+    fun maxActiveRatePaise(tier: PriceTier): Long {
         val activeVars = effectiveVarieties()
-        if (activeVars.isEmpty()) return rateForTier(tier)
-        return activeVars.maxOf { it.rateForTier(tier) }
+        if (activeVars.isEmpty()) return rateForTierPaise(tier)
+        return activeVars.maxOf { it.rateForTierPaise(tier) }
     }
 
     fun isWeightUnit(): Boolean {
@@ -229,22 +197,17 @@ data class Product(
     }
 }
 
-@Keep
-@IgnoreExtraProperties
 data class Customer(
-    @DocumentId val id: String = "",
-    val shopId: String = "",
-    val ownerUid: String = "",
-    val memberUids: List<String> = emptyList(),
+    val id: String = "",
+    val shopId: String = ShopSettings.DEFAULT_SHOP_ID,
     val name: String = "",
     val mobile: String = "",
     val address: String = "",
     val priceTier: String = PriceTier.RETAIL.name,
-    val totalPurchases: Double = 0.0,
-    val totalPaid: Double = 0.0,
-    val outstandingUdari: Double = 0.0,
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    val totalPurchasesPaise: Long = 0L,
+    val totalPaidPaise: Long = 0L,
+    val outstandingUdariPaise: Long = 0L,
+    val updatedAtMillis: Long = 0L
 )
 
 @Serializable
@@ -255,37 +218,34 @@ data class InvoiceLineItem(
     val categoryName: String = "",
     val unit: String = "kg",
     val quantity: Double = 0.0,
-    val rate: Double = 0.0,
-    val itemDiscount: Double = 0.0,
+    val ratePaise: Long = 0L,
+    val itemDiscountPaise: Long = 0L,
     val hsnCode: String = "",
     val gstRate: Double = 0.0,
-    val taxableValue: Double = 0.0,
-    val cgstAmount: Double = 0.0,
-    val sgstAmount: Double = 0.0,
-    val igstAmount: Double = 0.0,
-    val lineTotal: Double = 0.0,
-    val purchaseCostSnapshot: Double = 0.0,
+    val taxableValuePaise: Long = 0L,
+    val cgstAmountPaise: Long = 0L,
+    val sgstAmountPaise: Long = 0L,
+    val igstAmountPaise: Long = 0L,
+    val lineTotalPaise: Long = 0L,
+    val purchaseCostSnapshotPaise: Long = 0L,
     val variantId: String = "",
     val variantName: String = "",
     val weightBreakdown: String = "",
-    val tareWeightKg: Double = 0.0
+    val tareWeightKg: Double = 0.0,
+    val serialNumber: String = "",
+    val warrantyMonths: Int = 0
 ) {
     fun displayName(): String =
         if (variantName.isNotBlank()) "$productName — $variantName" else productName
 }
 
-@Keep
-@IgnoreExtraProperties
 data class Invoice(
-    @DocumentId val id: String = "",
-    val shopId: String = "",
-    val ownerUid: String = "",
-    val memberUids: List<String> = emptyList(),
+    val id: String = "",
+    val shopId: String = ShopSettings.DEFAULT_SHOP_ID,
     val invoiceNumber: String = "",
     val idempotencyKey: String = "",
     val deviceCode: String = DeviceCode.D1.name,
-    val createdByUid: String = "",
-    val createdByName: String = "",
+    val createdByRole: String = UserRole.OWNER.name,
     val customerId: String = "",
     val customerName: String = "Walk-in Customer",
     val customerMobile: String = "",
@@ -294,113 +254,96 @@ data class Invoice(
     val interstate: Boolean = false,
     val taxInclusive: Boolean = false,
     val draft: Boolean = false,
-    val subtotal: Double = 0.0,
-    val itemDiscountsTotal: Double = 0.0,
-    val billDiscount: Double = 0.0,
-    val taxableValue: Double = 0.0,
-    val cgstTotal: Double = 0.0,
-    val sgstTotal: Double = 0.0,
-    val igstTotal: Double = 0.0,
-    val grandTotal: Double = 0.0,
-    val cashPaid: Double = 0.0,
-    val upiPaid: Double = 0.0,
-    val paidAmount: Double = 0.0,
-    val balanceAmount: Double = 0.0,
+    val subtotalPaise: Long = 0L,
+    val itemDiscountsTotalPaise: Long = 0L,
+    val billDiscountPaise: Long = 0L,
+    val taxableValuePaise: Long = 0L,
+    val cgstTotalPaise: Long = 0L,
+    val sgstTotalPaise: Long = 0L,
+    val igstTotalPaise: Long = 0L,
+    val grandTotalPaise: Long = 0L,
+    val cashPaidPaise: Long = 0L,
+    val upiPaidPaise: Long = 0L,
+    val paidAmountPaise: Long = 0L,
+    val balanceAmountPaise: Long = 0L,
     val paymentMethod: String = PaymentMethod.CASH.name,
     val paymentStatus: String = PaymentStatus.PAID.name,
     val upiConfirmed: Boolean = false,
     val items: List<InvoiceLineItem> = emptyList(),
     val cancelReason: String = "",
     val createdAtMillis: Long = 0L,
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    val updatedAtMillis: Long = 0L
 )
 
-@Keep
-@IgnoreExtraProperties
 data class PaymentRecord(
-    @DocumentId val id: String = "",
-    val shopId: String = "",
-    val ownerUid: String = "",
-    val memberUids: List<String> = emptyList(),
+    val id: String = "",
+    val shopId: String = ShopSettings.DEFAULT_SHOP_ID,
     val invoiceId: String = "",
     val invoiceNumber: String = "",
     val customerId: String = "",
     val customerName: String = "",
     val method: String = "CASH",
-    val amount: Double = 0.0,
+    val amountPaise: Long = 0L,
     val upiConfirmed: Boolean = false,
-    val collectedByUid: String = "",
+    val collectedByRole: String = UserRole.OWNER.name,
     val note: String = "",
-    val createdAtMillis: Long = 0L,
-    @ServerTimestamp val createdAt: Timestamp? = null
+    val isReversal: Boolean = false,
+    val createdAtMillis: Long = 0L
 )
 
-@Keep
-@IgnoreExtraProperties
 data class UdariEntry(
-    @DocumentId val id: String = "",
-    val shopId: String = "",
-    val ownerUid: String = "",
-    val memberUids: List<String> = emptyList(),
+    val id: String = "",
+    val shopId: String = ShopSettings.DEFAULT_SHOP_ID,
     val customerId: String = "",
     val customerName: String = "",
     val invoiceId: String = "",
     val invoiceNumber: String = "",
     val entryType: String = UdariEntryType.CREDIT_DEBIT.name,
-    val amount: Double = 0.0,
+    val amountPaise: Long = 0L,
     val method: String = "",
     val note: String = "",
-    val recordedByUid: String = "",
-    val createdAtMillis: Long = 0L,
-    @ServerTimestamp val createdAt: Timestamp? = null
+    val recordedByRole: String = UserRole.OWNER.name,
+    val createdAtMillis: Long = 0L
 )
 
-@Keep
-@IgnoreExtraProperties
 data class StockAdjustment(
-    @DocumentId val id: String = "",
-    val shopId: String = "",
-    val ownerUid: String = "",
-    val memberUids: List<String> = emptyList(),
+    val id: String = "",
+    val shopId: String = ShopSettings.DEFAULT_SHOP_ID,
     val productId: String = "",
     val productName: String = "",
     val adjustmentType: String = AdjustmentType.PURCHASE.name,
     val delta: Double = 0.0,
     val reason: String = "",
-    val recordedByUid: String = "",
-    val createdAtMillis: Long = 0L,
-    @ServerTimestamp val createdAt: Timestamp? = null
+    val recordedByRole: String = UserRole.OWNER.name,
+    val createdAtMillis: Long = 0L
 )
 
-@Keep
-@IgnoreExtraProperties
 data class AuditLogEntry(
-    @DocumentId val id: String = "",
-    val shopId: String = "",
-    val ownerUid: String = "",
-    val memberUids: List<String> = emptyList(),
+    val id: String = "",
+    val shopId: String = ShopSettings.DEFAULT_SHOP_ID,
     val action: String = "",
     val details: String = "",
-    val actorUid: String = "",
-    val createdAtMillis: Long = 0L,
-    @ServerTimestamp val createdAt: Timestamp? = null
+    val actorRole: String = UserRole.OWNER.name,
+    val createdAtMillis: Long = 0L
 )
 
 data class CartItem(
     val product: Product,
-    val quantity: Double, // in product's billing unit (net kg if weight-based, else pcs/box/set/litre)
-    val unitRate: Double,
-    val itemDiscount: Double = 0.0,
+    val quantity: Double, // net kg (3 decimals) for weight-based items, else pcs/set/box/litre
+    val unitRatePaise: Long,
+    val itemDiscountPaise: Long = 0L,
     val variantId: String = "",
     val variantName: String = "",
     val weightEntriesKg: List<Double> = emptyList(),
-    val tareWeightKg: Double = 0.0
+    val tareWeightKg: Double = 0.0,
+    val serialNumber: String = ""
 ) {
-    val lineKey: String get() = "${product.id}::$variantId"
+    val lineKey: String get() = "${product.id}::$variantId::${serialNumber.trim()}"
     fun displayName(): String =
         if (variantName.isNotBlank()) "${product.name} — $variantName" else product.name
 }
+
+// --- JSON Backup DTOs (version 2: integer paise, warranty/serial, audit logs) ---
 
 @Serializable
 data class BackupCategory(
@@ -426,14 +369,15 @@ data class BackupProduct(
     val subcategoryId: String = "",
     val subcategoryName: String = "",
     val unit: String,
-    val retailRate: Double,
-    val wholesaleRate: Double,
-    val regularRate: Double,
-    val specialRate: Double,
-    val purchaseCost: Double = 0.0,
+    val retailRatePaise: Long,
+    val wholesaleRatePaise: Long = 0L,
+    val regularRatePaise: Long = 0L,
+    val specialRatePaise: Long = 0L,
+    val purchaseCostPaise: Long = 0L,
     val hsnCode: String = "",
     val gstRate: Double = 0.0,
     val barcode: String = "",
+    val warrantyMonths: Int = 0,
     val trackStock: Boolean = true,
     val currentStock: Double = 0.0,
     val purchasedStock: Double = 0.0,
@@ -450,9 +394,9 @@ data class BackupCustomer(
     val mobile: String = "",
     val address: String = "",
     val priceTier: String = "RETAIL",
-    val totalPurchases: Double = 0.0,
-    val totalPaid: Double = 0.0,
-    val outstandingUdari: Double = 0.0
+    val totalPurchasesPaise: Long = 0L,
+    val totalPaidPaise: Long = 0L,
+    val outstandingUdariPaise: Long = 0L
 )
 
 @Serializable
@@ -461,6 +405,7 @@ data class BackupInvoice(
     val invoiceNumber: String,
     val idempotencyKey: String,
     val deviceCode: String,
+    val createdByRole: String = UserRole.OWNER.name,
     val customerId: String = "",
     val customerName: String,
     val customerMobile: String = "",
@@ -469,18 +414,18 @@ data class BackupInvoice(
     val interstate: Boolean,
     val taxInclusive: Boolean,
     val draft: Boolean,
-    val subtotal: Double,
-    val itemDiscountsTotal: Double,
-    val billDiscount: Double,
-    val taxableValue: Double,
-    val cgstTotal: Double,
-    val sgstTotal: Double,
-    val igstTotal: Double,
-    val grandTotal: Double,
-    val cashPaid: Double,
-    val upiPaid: Double,
-    val paidAmount: Double,
-    val balanceAmount: Double,
+    val subtotalPaise: Long,
+    val itemDiscountsTotalPaise: Long,
+    val billDiscountPaise: Long,
+    val taxableValuePaise: Long,
+    val cgstTotalPaise: Long,
+    val sgstTotalPaise: Long,
+    val igstTotalPaise: Long,
+    val grandTotalPaise: Long,
+    val cashPaidPaise: Long,
+    val upiPaidPaise: Long,
+    val paidAmountPaise: Long,
+    val balanceAmountPaise: Long,
     val paymentMethod: String,
     val paymentStatus: String,
     val upiConfirmed: Boolean,
@@ -497,9 +442,11 @@ data class BackupPayment(
     val customerId: String = "",
     val customerName: String,
     val method: String,
-    val amount: Double,
+    val amountPaise: Long,
     val upiConfirmed: Boolean,
+    val collectedByRole: String = UserRole.OWNER.name,
     val note: String = "",
+    val isReversal: Boolean = false,
     val createdAtMillis: Long
 )
 
@@ -511,9 +458,10 @@ data class BackupUdari(
     val invoiceId: String = "",
     val invoiceNumber: String = "",
     val entryType: String,
-    val amount: Double,
+    val amountPaise: Long,
     val method: String = "",
     val note: String = "",
+    val recordedByRole: String = UserRole.OWNER.name,
     val createdAtMillis: Long
 )
 
@@ -525,6 +473,16 @@ data class BackupStockAdjustment(
     val adjustmentType: String,
     val delta: Double,
     val reason: String,
+    val recordedByRole: String = UserRole.OWNER.name,
+    val createdAtMillis: Long
+)
+
+@Serializable
+data class BackupAuditLog(
+    val id: String,
+    val action: String,
+    val details: String,
+    val actorRole: String = UserRole.OWNER.name,
     val createdAtMillis: Long
 )
 
@@ -541,12 +499,15 @@ data class BackupSettings(
     val roundingMode: String,
     val ownerUpiId: String = "",
     val ownerUpiName: String = "",
-    val shopQrLabel: String = ""
+    val shopQrLabel: String = "",
+    val maxStaffDiscountPercent: Int = 10,
+    val autoLockMinutes: Int = 5,
+    val uiLanguage: String = AppLanguage.ENGLISH.name
 )
 
 @Serializable
 data class ShopBackupPayload(
-    val version: Int = 1,
+    val version: Int = 2,
     val exportedAtMillis: Long,
     val shopId: String,
     val settings: BackupSettings,
@@ -557,5 +518,6 @@ data class ShopBackupPayload(
     val invoices: List<BackupInvoice>,
     val payments: List<BackupPayment>,
     val udariLedger: List<BackupUdari>,
-    val stockAdjustments: List<BackupStockAdjustment>
+    val stockAdjustments: List<BackupStockAdjustment>,
+    val auditLogs: List<BackupAuditLog> = emptyList()
 )

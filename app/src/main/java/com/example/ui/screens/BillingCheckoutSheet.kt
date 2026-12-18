@@ -33,49 +33,51 @@ import com.example.domain.UpiQrGenerator
 import com.example.model.*
 import com.example.ui.BillingCartState
 import com.example.ui.components.BarcodeScannerDialog
-import com.example.ui.theme.EmeraldPaid
-import com.example.ui.theme.EmeraldPaidContainer
-import com.example.ui.theme.ShopMaroon
-import com.example.ui.theme.SoftGoldContainer
+import com.example.ui.theme.*
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun BillingCheckoutDialog(
     cart: BillingCartState,
     calculation: BillCalculationSummary,
     customers: List<Customer>,
     settings: ShopSettings,
+    isOwner: Boolean,
     shopQrUri: String,
     resolvedUpiInfo: Pair<String, String>,
     onEditCartItem: (CartItem) -> Unit,
     onRemoveCartItem: (String) -> Unit,
     onSelectCustomer: (Customer?) -> Unit,
-    onSetWalkIn: (String, String) -> Unit,
+    onCustomerNameChange: (String) -> Unit,
+    onCustomerMobileChange: (String) -> Unit,
+    onCustomerGstinChange: (String) -> Unit,
     onSetTaxConfig: (Boolean, Boolean, Boolean) -> Unit,
-    onSetBillDiscount: (Double) -> Unit,
-    onSetPaymentInputs: (PaymentMethod, Double?, Double?, Boolean?) -> Unit,
+    onSetBillDiscountPaise: (Long) -> Unit,
+    onSetPaymentInputs: (PaymentMethod, Long, Long, Boolean) -> Unit,
     onSaveCustomerQuick: (Customer) -> Unit,
     onExtractAndSaveUpi: (String, String) -> Unit,
     onSaveDraft: () -> Unit,
-    onFinalize: () -> Unit,
+    onSaveNormalBill: () -> Unit,
+    onSaveGstBill: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val s = LocalAppStrings.current
     var customerSearch by remember { mutableStateOf("") }
     var showCustomerPicker by remember { mutableStateOf(false) }
     var showQuickAddCustomer by remember { mutableStateOf(false) }
     var showStandeeScanner by remember { mutableStateOf(false) }
     var qrExtractMessage by remember { mutableStateOf<String?>(null) }
 
-    var discountText by remember(cart.billDiscount) {
-        mutableStateOf(if (cart.billDiscount > 0.0) cart.billDiscount.toString() else "")
+    var discountText by remember(cart.billDiscountPaise) {
+        mutableStateOf(BillingCalculator.paiseToInputString(cart.billDiscountPaise))
     }
-    var cashText by remember(cart.cashInput) {
-        mutableStateOf(if (cart.cashInput > 0.0) cart.cashInput.toString() else "")
+    var cashText by remember(cart.cashInputPaise) {
+        mutableStateOf(BillingCalculator.paiseToInputString(cart.cashInputPaise))
     }
-    var upiText by remember(cart.upiInput) {
-        mutableStateOf(if (cart.upiInput > 0.0) cart.upiInput.toString() else "")
+    var upiText by remember(cart.upiInputPaise) {
+        mutableStateOf(BillingCalculator.paiseToInputString(cart.upiInputPaise))
     }
-    // Always default to 1 (Fixed-Amount Dynamic UPI QR) so amount is pre-written on scan
     var qrMode by remember { mutableStateOf(1) }
 
     val qrPhotoPicker = rememberLauncherForActivityResult(
@@ -88,35 +90,66 @@ fun BillingCheckoutDialog(
                 qrExtractMessage = "UPI ID detected: ${parsed.upiId}"
                 qrMode = 1
             } else {
-                qrExtractMessage = "No UPI ID found in image. Try camera scan or enter UPI ID in Settings."
+                qrExtractMessage = "No UPI ID found in image. Enter UPI ID in Settings."
             }
         }
     }
 
-    val paySummary = remember(calculation.grandTotal, cart.paymentMethod, cart.cashInput, cart.upiInput, cart.upiConfirmed) {
+    val gstPreview = remember(cart, settings) {
+        val rounding = safeEnum(settings.roundingMode, RoundingMode.NEAREST_RUPEE)
+        BillingCalculator.calculateLineAndBill(
+            cartItems = cart.items,
+            billDiscountPaise = cart.billDiscountPaise,
+            gstEnabled = true,
+            interstate = cart.interstate,
+            taxInclusive = cart.taxInclusive,
+            roundingMode = rounding
+        )
+    }
+    val normalPreview = remember(cart, settings) {
+        val rounding = safeEnum(settings.roundingMode, RoundingMode.NEAREST_RUPEE)
+        BillingCalculator.calculateLineAndBill(
+            cartItems = cart.items,
+            billDiscountPaise = cart.billDiscountPaise,
+            gstEnabled = false,
+            interstate = false,
+            taxInclusive = false,
+            roundingMode = rounding
+        )
+    }
+
+    val activeCalc = if (cart.gstEnabled) gstPreview else normalPreview
+    val paySummary = remember(activeCalc.grandTotalPaise, cart.paymentMethod, cart.cashInputPaise, cart.upiInputPaise, cart.upiConfirmed) {
         BillingCalculator.calculatePayments(
-            grandTotal = calculation.grandTotal,
+            grandTotalPaise = activeCalc.grandTotalPaise,
             selectedMethod = cart.paymentMethod,
-            cashInput = cart.cashInput,
-            upiInput = cart.upiInput,
+            cashInputPaise = cart.cashInputPaise,
+            upiInputPaise = cart.upiInputPaise,
             upiConfirmed = cart.upiConfirmed
         )
     }
 
-    val upiAmountForQr = when (cart.paymentMethod) {
-        PaymentMethod.UPI -> calculation.grandTotal
-        PaymentMethod.SPLIT -> cart.upiInput
-        else -> 0.0
+    val totalDiscountPaise = activeCalc.itemDiscountsTotalPaise + activeCalc.billDiscountPaise
+    val staffMaxDiscPaise = BillingCalculator.maxDiscountAllowedPaise(
+        activeCalc.subtotalPaise,
+        settings.maxStaffDiscountPercent
+    )
+    val exceedsStaffCap = !isOwner && totalDiscountPaise > staffMaxDiscPaise
+
+    val upiAmountPaiseForQr = when (cart.paymentMethod) {
+        PaymentMethod.UPI -> activeCalc.grandTotalPaise
+        PaymentMethod.SPLIT -> cart.upiInputPaise
+        else -> 0L
     }
 
     val activeUpiId = resolvedUpiInfo.first
     val activeUpiName = resolvedUpiInfo.second.ifBlank { settings.shopNameEn }
 
-    val dynamicQrBitmap = remember(activeUpiId, activeUpiName, upiAmountForQr) {
+    val dynamicQrBitmap = remember(activeUpiId, activeUpiName, upiAmountPaiseForQr) {
         val uri = UpiQrGenerator.buildUpiUri(
             upiId = activeUpiId,
             payeeName = activeUpiName,
-            amount = upiAmountForQr,
+            amountPaise = upiAmountPaiseForQr,
             transactionNote = settings.shopNameEn
         )
         UpiQrGenerator.generateQrBitmap(uri, 460)
@@ -125,7 +158,7 @@ fun BillingCheckoutDialog(
     Dialog(onDismissRequest = onDismiss) {
         Card(
             shape = RoundedCornerShape(22.dp),
-            modifier = Modifier.fillMaxWidth().heightIn(max = 700.dp)
+            modifier = Modifier.fillMaxWidth().heightIn(max = 720.dp)
         ) {
             Column(
                 modifier = Modifier
@@ -140,7 +173,7 @@ fun BillingCheckoutDialog(
                 ) {
                     Text("Checkout & Payment", style = MaterialTheme.typography.titleLarge, color = ShopMaroon)
                     IconButton(onClick = onDismiss) {
-                        Icon(Icons.Default.Close, contentDescription = "Close checkout")
+                        Icon(Icons.Default.Close, contentDescription = s.closeButton)
                     }
                 }
 
@@ -152,6 +185,8 @@ fun BillingCheckoutDialog(
                         item.tareWeightKg,
                         settings.weightPrecision
                     )
+                    val lineGross = BillingCalculator.lineGrossPaise(item.quantity, item.unitRatePaise)
+                    val lineNet = (lineGross - item.itemDiscountPaise).coerceAtLeast(0L)
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceVariant,
                         shape = RoundedCornerShape(10.dp),
@@ -164,19 +199,18 @@ fun BillingCheckoutDialog(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(item.displayName(), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                                 Text(
-                                    "${BillingCalculator.formatQuantity(item.quantity, item.product.unit, settings.weightPrecision)} × ${BillingCalculator.formatInr(item.unitRate)}",
+                                    "${BillingCalculator.formatQuantity(item.quantity, item.product.unit, settings.weightPrecision)} × ${BillingCalculator.formatInr(item.unitRatePaise)}",
                                     style = MaterialTheme.typography.bodySmall
                                 )
                                 if (weightDetail.isNotBlank()) {
-                                    Text(
-                                        weightDetail,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+                                    Text(weightDetail, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                if (item.serialNumber.isNotBlank()) {
+                                    Text("S/N: ${item.serialNumber}", style = MaterialTheme.typography.labelSmall, color = ShopMaroon)
                                 }
                             }
                             Text(
-                                BillingCalculator.formatInr((item.quantity * item.unitRate - item.itemDiscount).coerceAtLeast(0.0)),
+                                BillingCalculator.formatInr(lineNet),
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.Bold
                             )
@@ -190,25 +224,20 @@ fun BillingCheckoutDialog(
                     }
                 }
 
-                // Customer Selection (Mobile Optional)
+                // Customer Mobile Auto-Lookup & Name
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Customer", style = MaterialTheme.typography.labelMedium)
-                        Text(
-                            cart.selectedCustomer?.let { "${it.name} (${it.priceTier})" }
-                                ?: "${cart.walkInName} (${cart.activeTier.label})",
-                            style = MaterialTheme.typography.titleSmall
-                        )
-                    }
-                    TextButton(onClick = { showCustomerPicker = !showCustomerPicker }) {
-                        Text(if (showCustomerPicker) "Hide" else "Select")
-                    }
-                    TextButton(onClick = { showQuickAddCustomer = true }) {
-                        Text("+ New")
+                    Text("Customer", style = MaterialTheme.typography.titleSmall)
+                    Row {
+                        TextButton(onClick = { showCustomerPicker = !showCustomerPicker }) {
+                            Text(if (showCustomerPicker) "Hide List" else "Saved List")
+                        }
+                        TextButton(onClick = { showQuickAddCustomer = true }) {
+                            Text("+ New")
+                        }
                     }
                 }
 
@@ -216,16 +245,10 @@ fun BillingCheckoutDialog(
                     OutlinedTextField(
                         value = customerSearch,
                         onValueChange = { customerSearch = it },
-                        label = { Text("Search customer name / mobile") },
+                        label = { Text("Search name / mobile") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    OutlinedButton(
-                        onClick = { onSelectCustomer(null); showCustomerPicker = false },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Walk-in Customer (No mobile needed)")
-                    }
                     customers.filter {
                         customerSearch.isBlank() ||
                             it.name.contains(customerSearch, true) ||
@@ -244,9 +267,9 @@ fun BillingCheckoutDialog(
                                     Text(cust.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                                     Text("${cust.mobile.ifBlank { "No mobile" }} • ${cust.priceTier}", style = MaterialTheme.typography.bodySmall)
                                 }
-                                if (cust.outstandingUdari > 0.0) {
+                                if (cust.outstandingUdariPaise > 0L) {
                                     Text(
-                                        "Due: ${BillingCalculator.formatInr(cust.outstandingUdari)}",
+                                        "Due: ${BillingCalculator.formatInr(cust.outstandingUdariPaise)}",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.error
                                     )
@@ -254,97 +277,111 @@ fun BillingCheckoutDialog(
                             }
                         }
                     }
-                } else if (cart.selectedCustomer == null) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = cart.walkInName,
-                            onValueChange = { onSetWalkIn(it, cart.walkInMobile) },
-                            label = { Text("Customer Name") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                        OutlinedTextField(
-                            value = cart.walkInMobile,
-                            onValueChange = { onSetWalkIn(cart.walkInName, it) },
-                            label = { Text("Mobile (opt.)") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
                 }
 
-                // Discount & Tax Toggles
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = cart.customerMobile,
+                        onValueChange = onCustomerMobileChange,
+                        label = { Text(s.customerMobileLabel) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                        singleLine = true,
+                        supportingText = if (cart.autoFilledCustomer) {
+                            { Text(s.customerAutoFilled, color = EmeraldPaid) }
+                        } else null,
+                        modifier = Modifier.weight(1f).testTag("checkout_customer_mobile")
+                    )
+                    OutlinedTextField(
+                        value = cart.customerName,
+                        onValueChange = onCustomerNameChange,
+                        label = { Text(s.customerNameLabel) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f).testTag("checkout_customer_name")
+                    )
+                }
+
+                // Bill Discount + Staff Cap Check
                 OutlinedTextField(
                     value = discountText,
                     onValueChange = {
                         discountText = it
-                        onSetBillDiscount(it.toDoubleOrNull() ?: 0.0)
+                        onSetBillDiscountPaise(BillingCalculator.rupeesTextToPaise(it))
                     },
-                    label = { Text("Bill Discount ₹") },
+                    label = { Text("${s.billDiscountLabel} (₹)") },
+                    isError = exceedsStaffCap,
+                    supportingText = if (exceedsStaffCap) {
+                        {
+                            Text(
+                                String.format(s.staffDiscountCapWarning, settings.maxStaffDiscountPercent) +
+                                    " (max ${BillingCalculator.formatInr(staffMaxDiscPaise)})",
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    } else null,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("checkout_discount_input")
+                )
+
+                // GST options (also selectable before hitting Save GST Bill)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = cart.interstate,
+                        onClick = { onSetTaxConfig(cart.gstEnabled, !cart.interstate, cart.taxInclusive) },
+                        label = { Text(s.interstateIgstLabel) }
+                    )
+                    FilterChip(
+                        selected = cart.taxInclusive,
+                        onClick = { onSetTaxConfig(cart.gstEnabled, cart.interstate, !cart.taxInclusive) },
+                        label = { Text(if (cart.taxInclusive) s.gstInclusiveLabel else s.gstExclusiveLabel) }
+                    )
+                }
+                OutlinedTextField(
+                    value = cart.customerGstin,
+                    onValueChange = onCustomerGstinChange,
+                    label = { Text("${s.gstinLabel} (optional)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = cart.gstInvoice,
-                        onClick = { onSetTaxConfig(!cart.gstInvoice, cart.interstate, cart.taxInclusive) },
-                        label = { Text(if (cart.gstInvoice) "GST Invoice" else "Non-GST") }
-                    )
-                    if (cart.gstInvoice) {
-                        FilterChip(
-                            selected = cart.interstate,
-                            onClick = { onSetTaxConfig(cart.gstInvoice, !cart.interstate, cart.taxInclusive) },
-                            label = { Text(if (cart.interstate) "IGST" else "CGST+SGST") }
-                        )
-                        FilterChip(
-                            selected = cart.taxInclusive,
-                            onClick = { onSetTaxConfig(cart.gstInvoice, cart.interstate, !cart.taxInclusive) },
-                            label = { Text(if (cart.taxInclusive) "Inclusive" else "Exclusive") }
-                        )
-                    }
-                }
-
-                // Grand Total Box
+                // Side-by-Side Normal vs GST Totals Summary
                 Surface(color = SoftGoldContainer, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text("Subtotal", style = MaterialTheme.typography.bodySmall)
-                            Text(BillingCalculator.formatInr(calculation.subtotal), style = MaterialTheme.typography.bodySmall)
+                            Text(BillingCalculator.formatInr(normalPreview.subtotalPaise), style = MaterialTheme.typography.bodySmall)
                         }
-                        if (calculation.gstInvoiceOrTax() > 0.0) {
+                        if (totalDiscountPaise > 0L) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("Total GST", style = MaterialTheme.typography.bodySmall)
-                                Text(BillingCalculator.formatInr(calculation.gstInvoiceOrTax()), style = MaterialTheme.typography.bodySmall)
+                                Text("Total Discount", style = MaterialTheme.typography.bodySmall)
+                                Text("-${BillingCalculator.formatInr(totalDiscountPaise)}", style = MaterialTheme.typography.bodySmall, color = EmeraldPaid)
                             }
                         }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("Grand Total", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                            Text(
-                                BillingCalculator.formatInr(calculation.grandTotal),
-                                style = MaterialTheme.typography.titleLarge,
-                                color = ShopMaroon,
-                                fontWeight = FontWeight.Bold
-                            )
+                            Text("Normal Bill Total", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            Text(BillingCalculator.formatInr(normalPreview.grandTotalPaise), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = EspressoInk)
+                        }
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("GST Bill Total (+${BillingCalculator.formatInr(gstPreview.totalTaxPaise)} tax)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = ShopMaroon)
+                            Text(BillingCalculator.formatInr(gstPreview.grandTotalPaise), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = ShopMaroon)
                         }
                     }
                 }
 
                 // Payment Method Selection
-                Text("Payment Method", style = MaterialTheme.typography.titleSmall)
+                Text(s.paymentModeLabel, style = MaterialTheme.typography.titleSmall)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                     listOf(
-                        PaymentMethod.CASH to "Cash",
-                        PaymentMethod.UPI to "UPI",
-                        PaymentMethod.CREDIT_UDARI to "Udari",
-                        PaymentMethod.SPLIT to "Split"
+                        PaymentMethod.CASH to s.cashLabel,
+                        PaymentMethod.UPI to s.upiLabel,
+                        PaymentMethod.CREDIT_UDARI to s.udariLabel,
+                        PaymentMethod.SPLIT to s.splitLabel
                     ).forEach { (method, label) ->
                         FilterChip(
                             selected = cart.paymentMethod == method,
-                            onClick = { onSetPaymentInputs(method, null, null, null) },
-                            label = { Text(label) },
+                            onClick = { onSetPaymentInputs(method, cart.cashInputPaise, cart.upiInputPaise, cart.upiConfirmed) },
+                            label = { Text(label, maxLines = 1) },
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -356,9 +393,14 @@ fun BillingCheckoutDialog(
                             value = cashText,
                             onValueChange = {
                                 cashText = it
-                                onSetPaymentInputs(PaymentMethod.SPLIT, it.toDoubleOrNull() ?: 0.0, null, null)
+                                onSetPaymentInputs(
+                                    PaymentMethod.SPLIT,
+                                    BillingCalculator.rupeesTextToPaise(it),
+                                    cart.upiInputPaise,
+                                    cart.upiConfirmed
+                                )
                             },
-                            label = { Text("Cash ₹") },
+                            label = { Text("${s.cashLabel} ₹") },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             singleLine = true,
                             modifier = Modifier.weight(1f).testTag("split_cash_input")
@@ -367,9 +409,14 @@ fun BillingCheckoutDialog(
                             value = upiText,
                             onValueChange = {
                                 upiText = it
-                                onSetPaymentInputs(PaymentMethod.SPLIT, null, it.toDoubleOrNull() ?: 0.0, null)
+                                onSetPaymentInputs(
+                                    PaymentMethod.SPLIT,
+                                    cart.cashInputPaise,
+                                    BillingCalculator.rupeesTextToPaise(it),
+                                    cart.upiConfirmed
+                                )
                             },
-                            label = { Text("UPI ₹") },
+                            label = { Text("${s.upiLabel} ₹") },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             singleLine = true,
                             modifier = Modifier.weight(1f).testTag("split_upi_input")
@@ -377,9 +424,8 @@ fun BillingCheckoutDialog(
                     }
                 }
 
-                // Fixed-Amount UPI QR Display & Manual Confirmation (for UPI or Split with UPI > 0)
                 if (cart.paymentMethod == PaymentMethod.UPI ||
-                    (cart.paymentMethod == PaymentMethod.SPLIT && cart.upiInput > 0.0)
+                    (cart.paymentMethod == PaymentMethod.SPLIT && cart.upiInputPaise > 0L)
                 ) {
                     Card(
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
@@ -391,173 +437,134 @@ fun BillingCheckoutDialog(
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                FilterChip(
-                                    selected = qrMode == 1,
-                                    onClick = { qrMode = 1 },
-                                    label = { Text("Fixed-Amount QR") }
-                                )
-                                FilterChip(
-                                    selected = qrMode == 0,
-                                    onClick = { qrMode = 0 },
-                                    label = { Text("Standee Photo") }
-                                )
+                                FilterChip(selected = qrMode == 1, onClick = { qrMode = 1 }, label = { Text("Fixed-Amount QR") })
+                                FilterChip(selected = qrMode == 0, onClick = { qrMode = 0 }, label = { Text("Shop QR Photo") })
                             }
 
                             if (qrMode == 1) {
                                 if (dynamicQrBitmap != null) {
-                                    Surface(
-                                        color = Color.White,
-                                        shape = RoundedCornerShape(14.dp),
-                                        shadowElevation = 2.dp
-                                    ) {
+                                    Surface(color = Color.White, shape = RoundedCornerShape(14.dp), shadowElevation = 2.dp) {
                                         Image(
                                             bitmap = dynamicQrBitmap.asImageBitmap(),
                                             contentDescription = "Fixed-Amount UPI QR",
-                                            modifier = Modifier.padding(10.dp).size(180.dp)
+                                            modifier = Modifier.padding(10.dp).size(170.dp)
                                         )
                                     }
-                                    Surface(
-                                        color = EmeraldPaidContainer,
-                                        shape = RoundedCornerShape(10.dp),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
+                                    Surface(color = EmeraldPaidContainer, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
                                         Column(
                                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                                             horizontalAlignment = Alignment.CenterHorizontally
                                         ) {
                                             Text(
-                                                "Amount Pre-filled: ${BillingCalculator.formatInr(upiAmountForQr)}",
+                                                "Pre-filled: ${BillingCalculator.formatInr(upiAmountPaiseForQr)}",
                                                 style = MaterialTheme.typography.titleSmall,
                                                 color = EmeraldPaid,
                                                 fontWeight = FontWeight.Bold,
                                                 modifier = Modifier.testTag("fixed_upi_amount_badge")
                                             )
-                                            Text(
-                                                "Payee: $activeUpiId • Auto-fills in GPay/PhonePe/Paytm",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurface
-                                            )
+                                            Text("Payee: $activeUpiId", style = MaterialTheme.typography.labelSmall)
                                         }
                                     }
                                 } else {
-                                    Surface(
-                                        color = SoftGoldContainer,
-                                        shape = RoundedCornerShape(12.dp),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Column(
-                                            modifier = Modifier.padding(12.dp),
-                                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                                            horizontalAlignment = Alignment.CenterHorizontally
-                                        ) {
-                                            Text(
-                                                "Scan your shop standee QR once so buyer UPI apps auto-fill ${BillingCalculator.formatInr(upiAmountForQr)}",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                fontWeight = FontWeight.Medium
-                                            )
-                                            Row(
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                modifier = Modifier.fillMaxWidth()
+                                    Text(
+                                        "Set your Shop UPI ID in Settings or scan standee QR to show fixed-amount QR.",
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                    if (isOwner) {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                            OutlinedButton(
+                                                onClick = { showStandeeScanner = true },
+                                                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                                             ) {
-                                                OutlinedButton(
-                                                    onClick = { showStandeeScanner = true },
-                                                    modifier = Modifier.weight(1f).height(48.dp)
-                                                ) {
-                                                    Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
-                                                    Spacer(Modifier.width(4.dp))
-                                                    Text("Scan QR")
-                                                }
-                                                OutlinedButton(
-                                                    onClick = {
-                                                        qrPhotoPicker.launch(
-                                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                                        )
-                                                    },
-                                                    modifier = Modifier.weight(1f).height(48.dp)
-                                                ) {
-                                                    Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
-                                                    Spacer(Modifier.width(4.dp))
-                                                    Text("From Photo")
-                                                }
+                                                Text("Scan QR")
+                                            }
+                                            OutlinedButton(
+                                                onClick = {
+                                                    qrPhotoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                                },
+                                                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                                            ) {
+                                                Text("Photo")
                                             }
                                         }
                                     }
                                 }
+                            } else if (shopQrUri.isNotBlank()) {
+                                AsyncImage(
+                                    model = Uri.parse(shopQrUri),
+                                    contentDescription = "Shop UPI QR",
+                                    modifier = Modifier.size(160.dp).clip(RoundedCornerShape(10.dp)),
+                                    contentScale = ContentScale.Fit
+                                )
                             } else {
-                                if (shopQrUri.isNotBlank()) {
-                                    AsyncImage(
-                                        model = Uri.parse(shopQrUri),
-                                        contentDescription = "Shop UPI QR",
-                                        modifier = Modifier.size(170.dp).clip(RoundedCornerShape(10.dp)),
-                                        contentScale = ContentScale.Fit
-                                    )
-                                    Text(
-                                        "Static standee photo (buyer types amount manually)",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                } else {
-                                    Text(
-                                        "No Shop QR uploaded yet. Upload in Settings -> Payment QR.",
-                                        style = MaterialTheme.typography.bodySmall
-                                    )
-                                }
+                                Text("No Shop QR uploaded yet. Upload in Settings.", style = MaterialTheme.typography.bodySmall)
                             }
 
                             if (!qrExtractMessage.isNullOrBlank()) {
-                                Text(
-                                    qrExtractMessage!!,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = ShopMaroon
-                                )
+                                Text(qrExtractMessage!!, style = MaterialTheme.typography.labelSmall, color = ShopMaroon)
                             }
 
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
+                            Text(
+                                s.upiQrNotProofNote,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CrimsonUdari,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                                 Checkbox(
                                     checked = cart.upiConfirmed,
                                     onCheckedChange = { checked ->
-                                        onSetPaymentInputs(cart.paymentMethod, null, null, checked)
+                                        onSetPaymentInputs(cart.paymentMethod, cart.cashInputPaise, cart.upiInputPaise, checked)
                                     },
                                     modifier = Modifier.testTag("upi_confirm_checkbox")
                                 )
-                                Text(
-                                    "I confirm UPI payment has arrived in bank/app",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontWeight = FontWeight.SemiBold
-                                )
+                                Text(s.upiConfirmReceivedLabel, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }
                 }
 
-                // Paid vs Udari Balance Summary
+                // Paid vs Udari Balance Preview
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("Paid Now: ${BillingCalculator.formatInr(paySummary.paidAmount)}", color = EmeraldPaid, fontWeight = FontWeight.SemiBold)
+                    Text("Paid Now: ${BillingCalculator.formatInr(paySummary.paidAmountPaise)}", color = EmeraldPaid, fontWeight = FontWeight.SemiBold)
                     Text(
-                        "Udari Balance: ${BillingCalculator.formatInr(paySummary.balanceAmount)}",
-                        color = if (paySummary.balanceAmount > 0.0) MaterialTheme.colorScheme.error else EmeraldPaid,
+                        "Udari: ${BillingCalculator.formatInr(paySummary.balanceAmountPaise)}",
+                        color = if (paySummary.balanceAmountPaise > 0L) MaterialTheme.colorScheme.error else EmeraldPaid,
                         fontWeight = FontWeight.SemiBold
                     )
                 }
 
+                // TWO REQUIRED SAVE BUTTONS ON EVERY BILL: Save Normal Bill + Save GST Bill
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedButton(
-                        onClick = onSaveDraft,
-                        modifier = Modifier.weight(1f).height(50.dp).testTag("save_draft_button")
+                    Button(
+                        onClick = onSaveNormalBill,
+                        enabled = !exceedsStaffCap,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = SaffronPrimary,
+                            contentColor = Color.White
+                        ),
+                        modifier = Modifier.weight(1f).heightIn(min = 52.dp).testTag("save_normal_bill_button")
                     ) {
-                        Text("Save Draft")
+                        Text(s.saveNormalBill, fontWeight = FontWeight.Bold)
                     }
                     Button(
-                        onClick = onFinalize,
-                        modifier = Modifier.weight(1.4f).height(50.dp).testTag("finalize_bill_button")
+                        onClick = onSaveGstBill,
+                        enabled = !exceedsStaffCap,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = ShopMaroon,
+                            contentColor = Color.White
+                        ),
+                        modifier = Modifier.weight(1f).heightIn(min = 52.dp).testTag("save_gst_bill_button")
                     ) {
-                        Icon(Icons.Default.CheckCircle, contentDescription = null)
-                        Spacer(Modifier.width(6.dp))
-                        Text("Finalize Bill")
+                        Text(s.saveGstBill, fontWeight = FontWeight.Bold)
                     }
+                }
+
+                OutlinedButton(
+                    onClick = onSaveDraft,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("save_draft_button")
+                ) {
+                    Text(s.saveDraftBill)
                 }
             }
         }
@@ -574,7 +581,7 @@ fun BillingCheckoutDialog(
                     qrExtractMessage = "UPI ID detected: ${parsed.upiId}"
                     qrMode = 1
                 } else {
-                    qrExtractMessage = "Could not extract a UPI ID (pa=...) from scanned QR."
+                    qrExtractMessage = "Could not extract UPI ID from scanned QR."
                 }
             },
             onDismiss = { showStandeeScanner = false }
@@ -592,8 +599,6 @@ fun BillingCheckoutDialog(
     }
 }
 
-private fun BillCalculationSummary.gstInvoiceOrTax(): Double = cgstTotal + sgstTotal + igstTotal
-
 @Composable
 private fun QuickCustomerDialog(
     onSave: (Customer) -> Unit,
@@ -608,38 +613,23 @@ private fun QuickCustomerDialog(
         title = { Text("Add Customer") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("Customer Name *") },
-                    singleLine = true
-                )
+                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Customer Name *") }, singleLine = true)
                 OutlinedTextField(
                     value = mobile,
                     onValueChange = { mobile = it },
-                    label = { Text("Mobile (optional)") },
+                    label = { Text("Mobile") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                     singleLine = true
                 )
-                OutlinedTextField(
-                    value = address,
-                    onValueChange = { address = it },
-                    label = { Text("Address (optional)") }
-                )
+                OutlinedTextField(value = address, onValueChange = { address = it }, label = { Text("Address (optional)") })
             }
         },
         confirmButton = {
             Button(
-                onClick = {
-                    if (name.isNotBlank()) {
-                        onSave(Customer(name = name.trim(), mobile = mobile.trim(), address = address.trim()))
-                    }
-                },
+                onClick = { if (name.isNotBlank()) onSave(Customer(name = name.trim(), mobile = mobile.trim(), address = address.trim())) },
                 enabled = name.isNotBlank()
             ) { Text("Save") }
         },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
-        }
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
 }
